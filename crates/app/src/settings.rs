@@ -1,0 +1,96 @@
+//! App settings, kept as `settings.json` in the app config dir.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub monitor: u32,
+    pub ui_scale: f32,
+    pub session_idle_s: f32,
+    pub rolling_window_s: f32,
+    pub min_session_s: f32,
+    pub overlay_enabled: bool,
+    /// top-right, top-left, top-center, bottom-right, bottom-left
+    pub overlay_position: String,
+    pub overlay_opacity: f32,
+    pub hotkey_toggle: String,
+    pub hotkey_end_fight: String,
+    pub open_on_startup: bool,
+    pub start_minimized: bool,
+    pub close_to_tray: bool,
+    pub minimize_to_tray: bool,
+    pub check_updates: bool,
+    /// Count white (plain) damage numbers. Off by default: it is unclear
+    /// whether they are player damage.
+    pub count_white: bool,
+    /// HUD area saved by "Teach this activity": x is the distance from the
+    /// right screen edge, and all values are fractions of the screen height,
+    /// so it works on 16:9, 21:9 and 32:9 alike.
+    pub activity_roi: [f32; 4],
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            monitor: 0,
+            ui_scale: 1.0,
+            session_idle_s: 10.0,
+            rolling_window_s: 5.0,
+            min_session_s: 3.0,
+            overlay_enabled: true,
+            overlay_position: "top-left".into(),
+            overlay_opacity: 0.72,
+            hotkey_toggle: "F9".into(),
+            hotkey_end_fight: "F10".into(),
+            open_on_startup: false,
+            start_minimized: true,
+            close_to_tray: true,
+            minimize_to_tray: true,
+            check_updates: true,
+            count_white: false,
+            // The activity tracker under the minimap (measured on 21:9).
+            activity_roi: [0.01, 0.23, 0.30, 0.14],
+        }
+    }
+}
+
+impl Settings {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("settings.json")
+    }
+
+    pub fn load(dir: &Path) -> Self {
+        std::fs::read_to_string(Self::path(dir))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, dir: &Path) -> anyhow::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join("settings.json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        std::fs::rename(tmp, Self::path(dir))?;
+        Ok(())
+    }
+
+    /// The core pipeline config: `calibration.json` (from the CLI's
+    /// `calibrate --write`) if present, with these settings on top.
+    pub fn core_config(&self, dir: &Path) -> d4dps_core::Config {
+        let mut c = d4dps_core::Config::load_or_default(Some(&dir.join("calibration.json")))
+            .unwrap_or_default();
+        c.ui_scale = self.ui_scale;
+        c.session_idle_s = self.session_idle_s;
+        c.dps_window_s = self.rolling_window_s;
+        c.min_session_s = self.min_session_s;
+        for cls in c.colors.iter_mut().filter(|k| k.name == "white") {
+            cls.count = self.count_white;
+        }
+        if c.templates_dir.is_none() && dir.join("templates").join("0.png").exists() {
+            c.templates_dir = Some(dir.join("templates").to_string_lossy().into_owned());
+        }
+        c
+    }
+}

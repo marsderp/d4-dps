@@ -1,0 +1,22 @@
+{
+  "name": "Echoing Hatred",
+  "roi": [
+    0.0096,
+    0.308,
+    0.1768,
+    0.03
+  ],
+  "anchor": "right",
+  "threshold": 0.58,
+  "region": [
+    0.5,
+    0.0,
+    0.5,
+    0.6
+  ],
+  "scales": [
+    0.6,
+    1.6
+  ],
+  "whole_run": true
+}

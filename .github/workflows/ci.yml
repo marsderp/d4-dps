@@ -1,0 +1,50 @@
+name: CI
+
+# Tests and lints on Linux (1x billing). The app is Windows-only, so clippy
+# also checks the Windows target; nothing is linked here, the real build is
+# in release.yml.
+on:
+  pull_request:
+    paths-ignore: ["**.md", "docs/**", "LICENSE*"]
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", "LICENSE*"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  check:
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust version
+        shell: bash
+        run: echo "RUST_VERSION=$(tr -d '[:space:]' < .github/rust-version)" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: clippy, rustfmt
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      # mingw: rusqlite's bundled SQLite is C, compiled for the Windows
+      # target during the check. llvm: llvm-rc for Windows resources.
+      - name: Install system packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 llvm
+      - run: cargo fmt --all --check
+      - name: Tests (core pipeline, sessions, activity markers)
+        run: cargo test --release -p d4dps-core
+      - name: Synthetic dummy bench
+        run: cargo run --release -p d4dps -- bench
+      - name: clippy (windows, whole workspace)
+        run: cargo clippy --workspace --target x86_64-pc-windows-gnu -- -D warnings -A clippy::needless_range_loop
+      - name: UI syntax
+        run: node -e "new Function(require('fs').readFileSync('crates/app/ui/app.js','utf8'))"

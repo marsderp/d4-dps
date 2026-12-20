@@ -1,0 +1,41 @@
+name: Release PR
+
+# Keeps one open "chore: release x.y.z" PR that bumps the version in
+# Cargo.toml and crates/app/tauri.conf.json and updates CHANGELOG.md from
+# conventional-commit messages on main. Merging it tags vX.Y.Z, creates the
+# GitHub Release and calls release.yml to build and attach the installer.
+#
+# Needs: Settings > Actions > General > "Allow GitHub Actions to create and
+# approve pull requests".
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    outputs:
+      created: ${{ steps.rp.outputs.release_created }}
+      tag: ${{ steps.rp.outputs.tag_name }}
+    steps:
+      - id: rp
+        uses: googleapis/release-please-action@v5
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  build:
+    needs: release-please
+    if: needs.release-please.outputs.created == 'true'
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag }}
+    secrets: inherit

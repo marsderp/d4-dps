@@ -1,0 +1,98 @@
+# D4 DPS
+
+A DPS meter for Diablo IV that reads only the screen. No memory reading and no injection: it captures the desktop, finds the floating damage numbers, reads them with fixed-font template matching, and sums them. Windows only, because Diablo IV has no macOS or Linux build.
+
+- **Live view.** Rolling DPS, fight total, hits, biggest hit, peak DPS, and recent hits colored by type (normal, critical, vulnerable).
+- **In-game overlay.** Shows `DPS: #.## M/B/T/Q` at the top left by default, because the minimap is top right. It is click-through, left out of screen capture, and shown only while Diablo IV is focused.
+- **Sessions.** A fight ends after 10 s without hits. A whole Pit, Tower or Echoing Hatred run stays one session, and the 10 s cutoff applies only once you leave it. Sessions are stored locally in SQLite.
+- **Compare.** Pick two sessions and compare DPS over time or total damage, aligned at the first hit, either as absolute values or as B as a % of A.
+- **Records.** Highest hit, peak DPS, best average and most damage, plus the top 10 hits and lifetime totals.
+- **Tray and hotkeys.** F9 shows or hides the window and F10 ends a fight; both are configurable. The app can open on startup, minimize to the tray, and exit from the tray.
+- **Updates.** In-app updates work the same way as in nidi: a minisign-signed `latest.json` on R2, plus a manual "Check for updates" in Settings and the tray. Scoop is also supported.
+
+## Requirements
+
+- Windows 10 2004 or later. That version is needed to keep the overlay out of the capture.
+- Diablo IV in **borderless windowed** mode. Exclusive fullscreen draws over the overlay.
+- Combat text on, which is the default.
+
+## Resolution and aspect ratio
+
+Nothing assumes a resolution, an aspect ratio or a fixed HUD position.
+
+- **Damage numbers.** They are read inside a screen-relative area. The expected glyph height comes from the screen height times the UI scale setting, with a wide range (10 to 48 px at 1080p). Templates are normalized, so one set covers all sizes.
+- **Activity detection** (Pit, Tower, Echoing Hatred, training grounds). It searches the right half of the screen (top 60%) for a reference crop of the tracker title or zone name, at 0.6x to 1.6x the taught size. After a hit, it checks that spot first. The search runs on its own thread (about 70 ms per marker at 3440x1440), one marker per second, so it doesn't touch the 60 fps path.
+- **Coverage.** The built-in markers were taken from 3440x1440 screenshots. They were tested on those screenshots and on versions rescaled to 2560x1080 and 1920x1080, cropped to 16:9, with the HUD shrunk and shifted, and with a 16:9 HUD on an ultrawide screen: 45 of 45 correct. If your layout still misses one, use **Settings > Activities > Teach this activity** while the tracker is visible.
+
+## Layout
+
+```
+crates/core   pipeline: capture (DXGI Desktop Duplication), color mask, components,
+              template OCR, K/M/B/T/Q parsing, tracker, DPS, sessions, activity markers
+crates/cli    d4dps: replay, bench, calibrate, label-glyphs, live (console)
+crates/app    Tauri v2 app: engine thread, overlay, tray, hotkeys, updater, SQLite store, ui/
+```
+
+The app's UI is plain HTML, CSS and JS in `crates/app/ui`, with no build step.
+
+## How the pipeline works
+
+1. **Capture.** Copy only the damage area (ROI) of each new desktop frame to a staging texture. Once a second, copy the full frame for activity detection.
+2. **Mask.** A 32×32×32 color lookup table classifies each pixel as normal, critical, vulnerable or white. Strong pixels seed components and weak pixels connect them, so thin serifs stay attached.
+3. **Components.** Find 8-connected components. Glyphs of two overlapping numbers that touch are split apart again.
+4. **OCR.** Group glyphs into lines and match each one against the templates on a 10×14 grid. A dot or comma is told apart by its shape and its position against the baseline.
+5. **Parse.** Values are exact u128: `92.4B`, `147B`, `2,556k` and `3,354M` all work.
+6. **Track.** Match numbers across frames with a motion gate and a majority vote. A number is counted once it has been read 4 times and is frozen after 120 ms, so nothing is counted twice.
+7. **DPS.** Compute rolling-window DPS, fight and session totals, peak DPS and the biggest hit.
+
+**Accuracy on the synthetic dummy bench:** total within about 4% of truth, and 77 of 79 hits counted. It takes about 3 ms per frame at 1440p in a release build. Run `cargo run --release -p d4dps -- bench` to check.
+
+## Calibration
+
+The bundled glyph templates (`crates/app/templates`) were cut from 3440x1440 screenshots: 0–9, B, M and k. **K, T and Q are still missing.** Until they are added, numbers with those suffixes are skipped. To add them from a screenshot:
+
+```
+d4dps label-glyphs shot.png --box x,y,w,h --text "1.23T" --out templates
+```
+
+The critical and vulnerable colors are estimates. A short clip of dummy hits at native resolution would pin them down. To check a clip:
+
+```
+d4dps replay clip.mp4
+```
+
+## Development
+
+```
+cargo test --release -p d4dps-core
+cargo run --release -p d4dps -- bench
+cargo clippy --workspace --target x86_64-pc-windows-gnu   # needs gcc-mingw-w64 for SQLite
+```
+
+To run the app on Windows, go to `crates/app` and run `npx @tauri-apps/cli@2 dev`. On other systems, set `D4DPS_REPLAY=<video or folder>` and the engine reads that instead of the screen. Without it, the engine runs a synthetic dummy.
+
+## Releases
+
+These follow nidi's flow:
+
+- `release-please.yml` keeps a release PR open. Merging it tags `vX.Y.Z` and calls `release.yml`.
+- `release.yml` builds the `.msi` on `windows-latest` and attaches it to the release. If Azure Artifact Signing secrets exist, the build is signed with them.
+- `publish-updates.yml` signs the `.msi` for the updater, uploads it and `latest.json` to R2, then updates `bucket/d4dps.json` in the Scoop bucket. The first release adds that file from `packaging/scoop/d4dps.json`.
+
+Repository secrets and variables:
+
+| Name | Use |
+| --- | --- |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Updater signing key (`npx @tauri-apps/cli signer generate`). Put the public key in `crates/app/tauri.conf.json` `plugins.updater.pubkey`. Until it is set, the app does not offer updates. |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | Update host. |
+| `SCOOP_BUCKET_TOKEN` (or `HOMEBREW_TAP_TOKEN`) | Push access to the Scoop bucket. |
+| `UPDATE_BASE_URL` (variable) | Public URL of the R2 bucket. The default is `https://d4dps.marsdoo.com`, which is a placeholder. Keep it the same as `plugins.updater.endpoints`. |
+| `SCOOP_BUCKET_REPO` (variable) | Defaults to `marsderp/scoop-bucket`. |
+| Azure `AZURE_*` secrets | Optional code signing, same as nidi. |
+
+## Limits
+
+- Only numbers that appear on screen can be counted. Damage hidden by other numbers, effects or the HUD is missed, so totals tend to be a little low.
+- Rounded suffixes (`92.4B`) lose precision below the shown digits.
+- Damage over time is counted only when it shows as numbers.
+- White numbers are not counted by default (**Settings > Count white numbers**), because it is unclear whether they are your damage.

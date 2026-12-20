@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>D4 DPS overlay</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; }
+  .box { display: inline-flex; flex-direction: column; gap: 2px; padding: 8px 14px; border-radius: 10px;
+         background: rgba(14, 15, 18, var(--op, .72)); border: 1px solid rgba(255,255,255,.08);
+         font-family: "Space Grotesk", "Segoe UI", system-ui, sans-serif; color: #eceae6; }
+  .dps { font-size: 26px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; text-shadow: 0 1px 2px #000; }
+  .dps b { color: #f2a33a; }
+  .sub { font-size: 12px; color: #a3a7b0; font-variant-numeric: tabular-nums; }
+  .idle .dps b { color: #a3a7b0; }
+</style>
+</head>
+<body>
+<div class="box idle" id="box">
+  <div class="dps">DPS: <b id="v">0.00</b></div>
+  <div class="sub" id="sub">waiting for hits</div>
+</div>
+<script>
+  const T = window.__TAURI__;
+  const SUF = ["", "K", "M", "B", "T", "Q"];
+  function fmt(x) {
+    if (!isFinite(x) || x <= 0) return "0.00";
+    let i = 0;
+    while (x >= 1000 && i < SUF.length - 1) { x /= 1000; i++; }
+    return x.toFixed(2) + (SUF[i] ? " " + SUF[i] : "");
+  }
+  function secs(s) { const m = Math.floor(s / 60); return m + ":" + String(Math.floor(s % 60)).padStart(2, "0"); }
+  function render(l) {
+    document.getElementById("v").textContent = fmt(l.rollingDps);
+    document.getElementById("box").classList.toggle("idle", !l.inFight);
+    document.getElementById("sub").textContent = l.inFight
+      ? `${fmt(l.fightTotalF)} total · ${secs(l.fightSecs)}${l.activity ? " · " + l.activity : ""}`
+      : (l.activity ? l.activity : "waiting for hits");
+  }
+  T.event.listen("live", (e) => render(e.payload));
+  T.event.listen("overlay-settings", (e) => document.documentElement.style.setProperty("--op", e.payload));
+  T.core.invoke("get_settings").then((s) => document.documentElement.style.setProperty("--op", s.overlayOpacity));
+</script>
+</body>
+</html>

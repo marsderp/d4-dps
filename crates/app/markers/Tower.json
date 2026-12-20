@@ -1,0 +1,22 @@
+{
+  "name": "Tower",
+  "roi": [
+    0.0119,
+    0.253,
+    0.1314,
+    0.03
+  ],
+  "anchor": "right",
+  "threshold": 0.66,
+  "region": [
+    0.5,
+    0.0,
+    0.5,
+    0.6
+  ],
+  "scales": [
+    0.6,
+    1.6
+  ],
+  "whole_run": true
+}

@@ -1,0 +1,106 @@
+name: Release build
+
+# Windows .msi (Diablo IV has no macOS or Linux build). Runs on a release
+# (release-please merge or a pushed v* tag) or by hand. Every run uploads the
+# .msi as an artifact; a release run also attaches it to the GitHub Release,
+# then publish-updates.yml signs it for the in-app updater, publishes
+# latest.json to R2 and bumps the Scoop manifest.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create on this commit, e.g. v0.1.0 (empty: artifact only)"
+        type: string
+        default: ""
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_INCREMENTAL: 0
+  GH_TOKEN: ${{ github.token }}
+  RELEASE_TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
+
+jobs:
+  release:
+    if: (inputs.tag || '') != '' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create release if missing
+        shell: bash
+        run: |
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$RELEASE_TAG" --prerelease --generate-notes
+          fi
+
+  windows:
+    needs: release
+    if: ${{ !cancelled() && needs.release.result != 'failure' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG || github.sha }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Rust version
+        shell: bash
+        run: echo "RUST_VERSION=$(tr -d '[:space:]' < .github/rust-version)" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+      # Azure Artifact Signing when its secrets exist (same as nidi);
+      # otherwise unsigned.
+      - name: Build
+        shell: bash
+        working-directory: crates/app
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE: ${{ secrets.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE }}
+        run: |
+          if [ -n "$AZURE_CLIENT_ID" ]; then
+            cargo install artifact-signing-cli --version 0.12.0 --locked
+            cfg=$(printf '{"bundle":{"windows":{"signCommand":"artifact-signing-cli -e %s -d \\"D4 DPS\\" %%1"}}}' "$AZURE_ARTIFACT_SIGNING_ENDPOINT")
+            npx --yes @tauri-apps/cli@2.12.6 build --bundles msi --config "$cfg"
+          else
+            echo "No Azure signing secrets: unsigned build."
+            npx --yes @tauri-apps/cli@2.12.6 build --bundles msi
+          fi
+      - name: Collect installer
+        id: pkg
+        shell: bash
+        run: |
+          f=$(ls target/release/bundle/msi/*.msi)
+          echo "file=$f" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.pkg.outputs.file }}
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+      - name: Attach to release
+        if: env.RELEASE_TAG != ''
+        shell: bash
+        run: gh release upload "$RELEASE_TAG" "${{ steps.pkg.outputs.file }}" --repo "$GITHUB_REPOSITORY" --clobber
+
+  updates:
+    needs: windows
+    if: ${{ !cancelled() && needs.windows.result == 'success' && ((inputs.tag || '') != '' || startsWith(github.ref, 'refs/tags/v')) }}
+    uses: ./.github/workflows/publish-updates.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+    secrets: inherit

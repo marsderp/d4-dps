@@ -1,0 +1,59 @@
+//! Default glyph templates and activity markers shipped with the app.
+//! They are copied into the config folder on first run, and refreshed after
+//! an update unless the user replaced them (calibration or "Teach").
+
+use std::path::Path;
+
+macro_rules! files {
+    ($dir:literal: $($f:literal),* $(,)?) => {
+        &[$(($f, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $dir, "/", $f)) as &[u8])),*]
+    };
+}
+
+const MARKERS: &[(&str, &[u8])] = files!("markers": "Echoing_Hatred.json", "Echoing_Hatred.png", "Pit.json", "Pit.png", "Tower.json", "Tower.png", "Training_Grounds.json", "Training_Grounds.png");
+const TEMPLATES: &[(&str, &[u8])] = files!("templates": "0.png", "1.png", "2.png", "3.png", "4.png", "5.png", "6.png", "7.png", "8.png", "9.png", "B.png", "M.png", "k_lower.png");
+
+/// Copy bundled files into `config_dir`. A bundled file is (re)written when
+/// it is missing, or when it still matches what an older version shipped
+/// (tracked in `.bundled`), so user-made files are never overwritten.
+pub fn install(config_dir: &Path) {
+    let stamp = config_dir.join(".bundled");
+    let old: std::collections::HashMap<String, u64> = std::fs::read_to_string(&stamp)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let mut new = std::collections::HashMap::new();
+    for (sub, files) in [("activities", MARKERS), ("templates", TEMPLATES)] {
+        let dir = config_dir.join(sub);
+        let _ = std::fs::create_dir_all(&dir);
+        for (name, bytes) in files {
+            let key = format!("{sub}/{name}");
+            let path = dir.join(name);
+            let want = hash(bytes);
+            let write = match std::fs::read(&path) {
+                Err(_) => true,
+                Ok(cur) => {
+                    let h = hash(&cur);
+                    h != want && old.get(&key) == Some(&h)
+                }
+            };
+            if write {
+                let _ = std::fs::write(&path, bytes);
+            }
+            new.insert(key, want);
+        }
+    }
+    if let Ok(s) = serde_json::to_string(&new) {
+        let _ = std::fs::write(stamp, s);
+    }
+}
+
+/// FNV-1a, enough to tell file versions apart.
+fn hash(b: &[u8]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for &x in b {
+        h ^= x as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}

@@ -1,0 +1,130 @@
+//! Build the default activity markers from reference screenshots.
+//! Usage: make_markers <shots_dir> <out_dir>
+use d4dps_core::OwnedFrame;
+use d4dps_core::activity::{ActivityDetector, Anchor, MarkerSpec, teach_with};
+use std::path::Path;
+
+fn load(p: &Path) -> OwnedFrame {
+    OwnedFrame::from_rgba_image(&image::open(p).unwrap().to_rgba8(), 0.0)
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let (shots, out) = (Path::new(&a[1]), Path::new(&a[2]));
+    // (name, screenshot, roi, search, whole_run): screen heights from the right edge.
+    let specs: &[(&str, &str, [f32; 4], [f32; 2], bool)] = &[
+        // Tracker title with its icon; the block moves down when a difficulty line shows.
+        (
+            "Pit",
+            "pit.png",
+            [0.0119, 0.253, 0.1027, 0.030],
+            [0.029, 0.09],
+            true,
+        ),
+        (
+            "Tower",
+            "tower.png",
+            [0.0119, 0.253, 0.1314, 0.030],
+            [0.029, 0.09],
+            true,
+        ),
+        (
+            "Echoing Hatred",
+            "eh.png",
+            [0.0096, 0.308, 0.1768, 0.030],
+            [0.029, 0.09],
+            true,
+        ),
+        // Zone name, top right (fixed text, fixed spot).
+        (
+            "Training Grounds",
+            "dummy.png",
+            [0.1027, 0.006, 0.1696, 0.026],
+            [0.014, 0.004],
+            false,
+        ),
+    ];
+    for (name, shot, roi, _search, whole_run) in specs {
+        let f = load(&shots.join(shot));
+        teach_with(
+            &f.view(),
+            MarkerSpec {
+                name: name.to_string(),
+                roi: *roi,
+                anchor: Anchor::Right,
+                // Midway between the lowest true and highest false score
+                // seen on the reference shots and their variants.
+                threshold: match *name {
+                    "Pit" => 0.72,
+                    "Tower" => 0.66,
+                    "Echoing Hatred" => 0.58,
+                    _ => 0.68,
+                },
+                region: [0.5, 0.0, 0.5, 0.6],
+                scales: [0.6, 1.6],
+                whole_run: *whole_run,
+            },
+            out,
+        )
+        .unwrap();
+    }
+    let det = ActivityDetector::load_dir(out).unwrap();
+    for shot in [
+        "pit.png",
+        "tower.png",
+        "tower_start.png",
+        "eh.png",
+        "dummy.png",
+        "boss.png",
+        "multi.png",
+        "elite.png",
+        "nmd.png",
+    ] {
+        let full = load(&shots.join(shot));
+        for (tag, f) in variants(&full) {
+            let t0 = std::time::Instant::now();
+            let found = det.detect_full(&f.view()).map(|x| x.0.to_string());
+            let ms = t0.elapsed().as_secs_f32() * 1000.0;
+            let scores: Vec<String> = det
+                .markers
+                .iter()
+                .map(|m| format!("{}={:.2}", m.spec.name, m.score(&f.view())))
+                .collect();
+            println!(
+                "{shot:16} {tag:10} -> {:?} {ms:.0}ms  [{}]",
+                found,
+                scores.join(" ")
+            );
+        }
+    }
+}
+
+/// The shot as taken, scaled to 2560x1080 (same 21:9), and its right part
+/// cropped to 16:9 then scaled to 1920x1080 (a 16:9 screen with the same
+/// right-anchored HUD).
+fn variants(f: &OwnedFrame) -> Vec<(&'static str, OwnedFrame)> {
+    let img = f.to_rgba_image();
+    let (w, h) = (img.width(), img.height());
+    let s21 = image::imageops::resize(&img, 2560, 1080, image::imageops::FilterType::Triangle);
+    let w169 = h * 16 / 9;
+    let crop = image::imageops::crop_imm(&img, w - w169, 0, w169, h).to_image();
+    let s169 = image::imageops::resize(&crop, 1920, 1080, image::imageops::FilterType::Triangle);
+    let mut pillar = image::RgbaImage::from_pixel(w, h, image::Rgba([0, 0, 0, 255]));
+    image::imageops::overlay(&mut pillar, &crop, ((w - w169) / 2) as i64, 0);
+    // HUD drawn 20% smaller and shifted left and down on the same screen.
+    let small = image::imageops::resize(
+        &img,
+        w * 8 / 10,
+        h * 8 / 10,
+        image::imageops::FilterType::Triangle,
+    );
+    let mut shifted = image::RgbaImage::from_pixel(w, h, image::Rgba([0, 0, 0, 255]));
+    image::imageops::overlay(&mut shifted, &small, (w / 10) as i64, (h / 12) as i64);
+    vec![
+        ("3440x1440", f.clone()),
+        ("shift-0.8x", OwnedFrame::from_rgba_image(&shifted, 0.0)),
+        ("hud-16:9", OwnedFrame::from_rgba_image(&pillar, 0.0)),
+        ("2560x1080", OwnedFrame::from_rgba_image(&s21, 0.0)),
+        ("1920x1080", OwnedFrame::from_rgba_image(&s169, 0.0)),
+    ]
+}

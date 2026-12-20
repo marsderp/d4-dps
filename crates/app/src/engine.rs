@@ -1,0 +1,568 @@
+//! The capture/OCR loop on its own thread. It owns the pipeline and the
+//! session recorder, saves finished sessions, and publishes a `LiveState`
+//! about 10 times a second as the `live` event.
+
+use crate::settings::Settings;
+use crate::store::Store;
+use crossbeam_channel::{Receiver, Sender, TryRecvError};
+use d4dps_core::session::SessionRecorder;
+use d4dps_core::{OwnedFrame, Pipeline, format_short};
+use serde::Serialize;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter};
+
+pub enum Cmd {
+    EndFight,
+    Reset,
+    Reload(Box<Settings>),
+    /// Save the current HUD area as the marker for this activity name.
+    TeachActivity(String),
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentHit {
+    pub text: String,
+    pub class: u8,
+    pub ago_s: f64,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveState {
+    pub capturing: bool,
+    pub status: String,
+    pub source: String,
+    pub frame_ms: f64,
+    pub width: u32,
+    pub height: u32,
+    pub rolling_dps: f64,
+    pub rolling_dps_text: String,
+    pub fight_avg_dps: f64,
+    pub fight_total: String,
+    pub fight_total_f: f64,
+    pub fight_secs: f64,
+    pub fight_hits: u64,
+    pub biggest_hit: f64,
+    pub peak_dps: f64,
+    pub record_hit: f64,
+    pub in_fight: bool,
+    pub recent: Vec<RecentHit>,
+    /// Rolling DPS once per second, oldest first, up to 60 points.
+    pub spark: Vec<f64>,
+    pub last_saved_id: Option<i64>,
+    /// Activity seen on screen right now, if a marker matches.
+    pub activity: Option<String>,
+    pub notice: Option<String>,
+}
+
+pub struct Engine {
+    pub tx: Sender<Cmd>,
+    pub live: Arc<Mutex<LiveState>>,
+}
+
+fn wall_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+trait Source {
+    /// Hand the next frame to `cb`. Returns false when nothing changed (timeout).
+    /// A callback avoids copying full-screen frames.
+    fn next(&mut self, cb: &mut dyn FnMut(&OwnedFrame, bool)) -> anyhow::Result<bool>;
+    fn name(&self) -> String;
+    /// Ask for a full-screen frame next (live capture copies only the ROI).
+    fn request_full(&mut self) {}
+}
+
+/// Replay of a video or folder (D4DPS_REPLAY), or the synthetic dummy when no
+/// capture is available (development on non-Windows).
+struct Replay {
+    src: Box<dyn d4dps_core::source::FrameSource>,
+    name: String,
+    start: Instant,
+    frame_no: u64,
+}
+
+impl Source for Replay {
+    fn next(&mut self, cb: &mut dyn FnMut(&OwnedFrame, bool)) -> anyhow::Result<bool> {
+        // Pace to the source frame rate.
+        let due = Duration::from_secs_f64(self.frame_no as f64 / self.src.fps());
+        if let Some(wait) = due.checked_sub(self.start.elapsed()) {
+            std::thread::sleep(wait);
+        }
+        self.frame_no += 1;
+        match self.src.next_frame()? {
+            Some(mut f) => {
+                f.t_ms = self.start.elapsed().as_secs_f64() * 1000.0;
+                cb(&f, true);
+                Ok(true)
+            }
+            None => {
+                std::thread::sleep(Duration::from_millis(200));
+                Ok(false)
+            }
+        }
+    }
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+}
+
+fn open_replay() -> Option<Box<dyn Source>> {
+    if let Ok(p) = std::env::var("D4DPS_REPLAY") {
+        let path = PathBuf::from(&p);
+        if let Ok(src) = d4dps_core::source::open_path(&path, None) {
+            return Some(Box::new(Replay {
+                src,
+                name: format!("Replay: {p}"),
+                start: Instant::now(),
+                frame_no: 0,
+            }));
+        }
+    }
+    if cfg!(not(windows)) || std::env::var("D4DPS_DEMO").is_ok() {
+        let mut scene = d4dps_core::synth::Scene::new(1920, 1080, 60.0, 1);
+        scene.hit_interval_ms = 250.0;
+        scene.value_range = (2e11, 2e13);
+        let src = Box::new(d4dps_core::source::Synthetic {
+            scene,
+            frames: u64::MAX,
+        });
+        return Some(Box::new(Replay {
+            src,
+            name: "Demo (synthetic dummy)".into(),
+            start: Instant::now(),
+            frame_no: 0,
+        }));
+    }
+    None
+}
+
+#[cfg(windows)]
+struct Live {
+    cap: d4dps_core::capture_win::DesktopDuplication,
+}
+
+#[cfg(windows)]
+impl Source for Live {
+    fn next(&mut self, cb: &mut dyn FnMut(&OwnedFrame, bool)) -> anyhow::Result<bool> {
+        match self.cap.next_frame_full(50)? {
+            Some((f, full)) => {
+                cb(f, full);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+    fn name(&self) -> String {
+        format!("Screen {}×{}", self.cap.width, self.cap.height)
+    }
+    fn request_full(&mut self) {
+        self.cap.request_full();
+    }
+}
+
+fn open_source(settings: &Settings, roi: [f32; 4]) -> anyhow::Result<Box<dyn Source>> {
+    if let Some(r) = open_replay() {
+        return Ok(r);
+    }
+    #[cfg(windows)]
+    {
+        let cap = d4dps_core::capture_win::DesktopDuplication::new(settings.monitor, Some(roi))?;
+        Ok(Box::new(Live { cap }))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (settings, roi);
+        anyhow::bail!("no capture on this OS")
+    }
+}
+
+pub fn spawn(app: AppHandle, settings: Settings, config_dir: PathBuf, db_path: PathBuf) -> Engine {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let live = Arc::new(Mutex::new(LiveState {
+        status: "Starting".into(),
+        ..Default::default()
+    }));
+    let live2 = live.clone();
+    std::thread::Builder::new()
+        .name("engine".into())
+        .spawn(move || run(app, settings, config_dir, db_path, rx, live2))
+        .expect("spawn engine thread");
+    Engine { tx, live }
+}
+
+fn run(
+    app: AppHandle,
+    mut settings: Settings,
+    config_dir: PathBuf,
+    db_path: PathBuf,
+    rx: Receiver<Cmd>,
+    live: Arc<Mutex<LiveState>>,
+) {
+    let mut store = match Store::open(&db_path) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            eprintln!("session store unavailable: {e:#}");
+            None
+        }
+    };
+    'outer: loop {
+        let cfg = settings.core_config(&config_dir);
+        let roi = cfg.roi;
+        let mut pipe = match Pipeline::from_config(cfg.clone()) {
+            Ok(p) => p,
+            Err(e) => {
+                set_status(
+                    &app,
+                    &live,
+                    format!("Templates failed to load: {e:#}"),
+                    false,
+                );
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+        let mut recorder =
+            SessionRecorder::new(cfg.session_idle_s, cfg.min_session_s, cfg.dps_window_s);
+        let mut source = match open_source(&settings, roi) {
+            Ok(s) => s,
+            Err(e) => {
+                set_status(
+                    &app,
+                    &live,
+                    format!("Capture unavailable: {e:#}. Retrying."),
+                    false,
+                );
+                // Keep handling commands while waiting.
+                for _ in 0..20 {
+                    if let Ok(Cmd::Reload(s)) = rx.try_recv() {
+                        settings = *s;
+                        continue 'outer;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                continue;
+            }
+        };
+        let source_name = source.name();
+        let mut record_hit = store
+            .as_ref()
+            .and_then(|s| s.record_hit().ok())
+            .unwrap_or(0.0);
+        let mut recent: VecDeque<(f64, String, u8)> = VecDeque::new();
+        let mut spark: VecDeque<f64> = VecDeque::new();
+        let mut last_spark = 0.0f64;
+        let mut last_emit = Instant::now();
+        let mut peak = 0f64;
+        let mut biggest = 0f64;
+        let mut fight_start: Option<f64> = None;
+        let mut frame_ms_avg = 0.0f64;
+        let mut now_ms = 0.0f64;
+        let mut last_saved: Option<i64> = None;
+        let (mut w, mut h) = (0, 0);
+        let act = ActivityWorker::spawn(config_dir.join("activities"));
+        let mut activity: Option<String> = None;
+        let mut activity_votes: std::collections::HashMap<String, u32> = Default::default();
+        let mut last_full_req = Instant::now();
+        let mut teach: Option<String> = None;
+        let mut notice: Option<String> = None;
+        let activity_roi = settings.activity_roi;
+
+        loop {
+            // Commands.
+            loop {
+                match rx.try_recv() {
+                    Ok(Cmd::Reload(s)) => {
+                        if let Some(rec) = recorder.finish() {
+                            let _ = save(&mut store, rec.clone(), &mut activity_votes);
+                        }
+                        settings = *s;
+                        continue 'outer;
+                    }
+                    Ok(Cmd::EndFight) => {
+                        if let Some(rec) = recorder.finish() {
+                            last_saved =
+                                save(&mut store, rec.clone(), &mut activity_votes).or(last_saved);
+                            record_hit = record_hit.max(rec.summary.biggest_hit as f64);
+                        }
+                        pipe.meter.reset_fight();
+                        pipe.tracker.reset();
+                        peak = 0.0;
+                        biggest = 0.0;
+                        fight_start = None;
+                    }
+                    Ok(Cmd::TeachActivity(name)) => {
+                        teach = Some(name);
+                        source.request_full();
+                    }
+                    Ok(Cmd::Reset) => {
+                        let _ = recorder.finish(); // discard
+                        pipe.meter.reset_fight();
+                        pipe.tracker.reset();
+                        peak = 0.0;
+                        biggest = 0.0;
+                        fight_start = None;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return,
+                }
+            }
+
+            if last_full_req.elapsed() >= Duration::from_secs(1) {
+                last_full_req = Instant::now();
+                source.request_full();
+            }
+            let mut events = Vec::new();
+            let mut full_frame_seen = false;
+            let mut hold_next: Option<bool> = None;
+            let mut taught: Option<Result<String, String>> = None;
+            let prev_activity = activity.clone();
+            let got = source.next(&mut |frame: &OwnedFrame, full: bool| {
+                full_frame_seen = full;
+                // Activity detection runs on its own thread (a wide search
+                // takes tens of ms); hand it a copy of the full frame.
+                if full && act.idle() {
+                    let job = ActJob {
+                        frame: frame.clone(),
+                        teach: teach.clone(),
+                        roi: activity_roi,
+                    };
+                    if act.tx.try_send(job).is_ok() {
+                        teach = None;
+                    }
+                }
+                w = frame.width;
+                h = frame.height;
+                now_ms = frame.t_ms;
+                let t0 = Instant::now();
+                pipe.process(&frame.view());
+                frame_ms_avg = frame_ms_avg * 0.95 + t0.elapsed().as_secs_f64() * 1000.0 * 0.05;
+                events = pipe.events.clone();
+            });
+            let _ = full_frame_seen;
+            while let Ok(r) = act.rx.try_recv() {
+                match r {
+                    ActResult::Detected(found) => {
+                        hold_next = Some(found.as_ref().is_some_and(|f| f.1));
+                        activity = found.map(|f| f.0);
+                    }
+                    ActResult::Taught(t) => taught = Some(t),
+                }
+            }
+            if let Some(h) = hold_next {
+                // Moving straight from one run to another (Pit -> Tower) ends the first.
+                if recorder.hold
+                    && h
+                    && prev_activity != activity
+                    && let Some(rec) = recorder.finish()
+                {
+                    last_saved = save(&mut store, rec.clone(), &mut activity_votes).or(last_saved);
+                }
+                recorder.hold = h;
+            }
+            if let Some(t) = taught.take() {
+                notice = Some(match t {
+                    Ok(n) => format!("Saved the HUD marker for {n}"),
+                    Err(e) => format!("Could not save the marker: {e}"),
+                });
+            }
+            if recorder.active()
+                && let Some(a) = &activity
+            {
+                *activity_votes.entry(a.clone()).or_default() += 1;
+            }
+            match got {
+                Ok(true) => {
+                    for e in &events {
+                        if !e.correction {
+                            recent.push_front((e.t_ms, e.text.clone(), e.class));
+                            biggest = biggest.max(e.delta as f64);
+                            if fight_start.is_none() {
+                                fight_start = Some(e.t_ms);
+                            }
+                        }
+                    }
+                    recent.truncate(10);
+                    if let Some(rec) = recorder.push(&events, now_ms, wall_ms()) {
+                        last_saved =
+                            save(&mut store, rec.clone(), &mut activity_votes).or(last_saved);
+                        record_hit = record_hit.max(rec.summary.biggest_hit as f64);
+                    }
+                }
+                Ok(false) => {
+                    // No new frame (static screen): still let idle sessions end.
+                    now_ms += 50.0;
+                    if let Some(rec) = recorder.push(&[], now_ms, wall_ms()) {
+                        last_saved =
+                            save(&mut store, rec.clone(), &mut activity_votes).or(last_saved);
+                    }
+                }
+                Err(e) => {
+                    set_status(
+                        &app,
+                        &live,
+                        format!("Capture error: {e:#}. Restarting."),
+                        false,
+                    );
+                    std::thread::sleep(Duration::from_millis(500));
+                    continue 'outer;
+                }
+            }
+
+            if last_emit.elapsed() >= Duration::from_millis(100) {
+                last_emit = Instant::now();
+                let r = pipe.report(now_ms);
+                let in_fight = recorder.active();
+                if !in_fight && fight_start.is_some() && r.fight_hits == 0 {
+                    fight_start = None;
+                }
+                if let Some(s) = fight_start
+                    && now_ms - s >= cfg.dps_window_s as f64 * 1000.0
+                {
+                    peak = peak.max(r.rolling_dps);
+                }
+                if now_ms - last_spark >= 1000.0 {
+                    last_spark = now_ms;
+                    spark.push_back(r.rolling_dps);
+                    while spark.len() > 60 {
+                        spark.pop_front();
+                    }
+                }
+                let state = LiveState {
+                    capturing: true,
+                    status: if in_fight {
+                        "In combat".into()
+                    } else {
+                        "Waiting for damage".into()
+                    },
+                    source: source_name.clone(),
+                    frame_ms: frame_ms_avg,
+                    width: w,
+                    height: h,
+                    rolling_dps: r.rolling_dps,
+                    rolling_dps_text: format_short(r.rolling_dps),
+                    fight_avg_dps: r.fight_dps,
+                    fight_total: r.fight_total.to_string(),
+                    fight_total_f: r.fight_total as f64,
+                    fight_secs: r.fight_secs,
+                    fight_hits: r.fight_hits,
+                    biggest_hit: biggest,
+                    peak_dps: peak,
+                    record_hit: record_hit.max(biggest),
+                    in_fight,
+                    recent: recent
+                        .iter()
+                        .map(|(t, s, c)| RecentHit {
+                            text: s.clone(),
+                            class: *c,
+                            ago_s: (now_ms - t) / 1000.0,
+                        })
+                        .collect(),
+                    spark: spark.iter().copied().collect(),
+                    last_saved_id: last_saved,
+                    activity: activity.clone(),
+                    notice: notice.take(),
+                };
+                if let Ok(mut l) = live.lock() {
+                    *l = state.clone();
+                }
+                let _ = app.emit("live", &state);
+            }
+        }
+    }
+}
+
+fn save(
+    store: &mut Option<Store>,
+    mut rec: d4dps_core::session::SessionRecord,
+    votes: &mut std::collections::HashMap<String, u32>,
+) -> Option<i64> {
+    // Label with the activity seen most during the session.
+    rec.summary.label = votes
+        .iter()
+        .max_by_key(|(_, n)| **n)
+        .map(|(k, _)| k.clone())
+        .unwrap_or_else(|| "Other".into());
+    votes.clear();
+    let id = store
+        .as_mut()?
+        .save(&rec)
+        .map_err(|e| eprintln!("saving session: {e:#}"))
+        .ok()?;
+    Some(id)
+}
+
+fn set_status(app: &AppHandle, live: &Arc<Mutex<LiveState>>, status: String, capturing: bool) {
+    let mut st = live.lock().map(|l| l.clone()).unwrap_or_default();
+    st.status = status;
+    st.capturing = capturing;
+    if let Ok(mut l) = live.lock() {
+        *l = st.clone();
+    }
+    let _ = app.emit("live", &st);
+}
+
+struct ActJob {
+    frame: OwnedFrame,
+    teach: Option<String>,
+    roi: [f32; 4],
+}
+
+enum ActResult {
+    /// (activity name, whole run) or nothing recognized.
+    Detected(Option<(String, bool)>),
+    Taught(Result<String, String>),
+}
+
+/// Background thread for HUD marker search and "Teach this activity".
+struct ActivityWorker {
+    tx: Sender<ActJob>,
+    rx: Receiver<ActResult>,
+    busy: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ActivityWorker {
+    fn spawn(dir: PathBuf) -> Self {
+        let (tx, jobs) = crossbeam_channel::bounded::<ActJob>(1);
+        let (out, rx) = crossbeam_channel::unbounded();
+        let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let b = busy.clone();
+        std::thread::Builder::new()
+            .name("activity".into())
+            .spawn(move || {
+                use d4dps_core::activity::{ActivityDetector, Anchor, teach};
+                let mut det = ActivityDetector::load_dir(&dir).unwrap_or_default();
+                for job in jobs {
+                    b.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let view = job.frame.view();
+                    if let Some(name) = job.teach {
+                        let r = teach(&view, &name, job.roi, Anchor::Right, &dir)
+                            .map(|_| name.clone())
+                            .map_err(|e| format!("{e:#}"));
+                        if r.is_ok() {
+                            det = ActivityDetector::load_dir(&dir).unwrap_or_default();
+                        }
+                        let _ = out.send(ActResult::Taught(r));
+                    }
+                    let found = det
+                        .detect_marker(&view)
+                        .map(|(m, _)| (m.spec.name.clone(), m.spec.whole_run));
+                    let _ = out.send(ActResult::Detected(found));
+                    b.store(false, std::sync::atomic::Ordering::Relaxed);
+                }
+            })
+            .expect("spawn activity thread");
+        Self { tx, rx, busy }
+    }
+
+    fn idle(&self) -> bool {
+        !self.busy.load(std::sync::atomic::Ordering::Relaxed) && self.tx.is_empty()
+    }
+}

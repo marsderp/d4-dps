@@ -1,0 +1,212 @@
+//! In-game overlay: a small transparent window that shows "DPS: #.## M".
+//! It is click-through, never takes focus, is left out of screen capture
+//! (so the meter never reads its own text), and is shown only while
+//! Diablo IV is the foreground window. D4 must run borderless windowed:
+//! exclusive fullscreen draws over every other window.
+//!
+//! Placement is relative to the game window and scales with its height, so
+//! it lands in the same spot on 16:9, 21:9 and 32:9 screens. Default is top
+//! left, because the minimap is top right.
+
+use crate::settings::Settings;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
+
+static ENABLED: AtomicBool = AtomicBool::new(true);
+static POSITION: Mutex<String> = Mutex::new(String::new());
+
+pub fn setup(app: &AppHandle, s: &Settings) {
+    let Some(w) = app.get_webview_window("overlay") else {
+        return;
+    };
+    let _ = w.set_ignore_cursor_events(true);
+    let _ = w.set_skip_taskbar(true);
+    #[cfg(windows)]
+    win::prepare(&w);
+    apply_settings(app, s);
+    let app = app.clone();
+    std::thread::Builder::new()
+        .name("overlay-watch".into())
+        .spawn(move || watch(app))
+        .ok();
+}
+
+pub fn apply_settings(app: &AppHandle, s: &Settings) {
+    ENABLED.store(s.overlay_enabled, Ordering::Relaxed);
+    if let Ok(mut p) = POSITION.lock() {
+        *p = s.overlay_position.clone();
+    }
+    // The page applies opacity itself.
+    let _ = app.emit_to("overlay", "overlay-settings", s.overlay_opacity);
+    if !s.overlay_enabled
+        && let Some(w) = app.get_webview_window("overlay")
+    {
+        let _ = w.hide();
+    }
+}
+
+/// Where the overlay goes inside a game window `(x, y, w, h)` in pixels.
+pub fn place(pos: &str, game: (i32, i32, i32, i32), size: (i32, i32)) -> (i32, i32) {
+    let (gx, gy, gw, gh) = game;
+    let m = (gh as f32 * 0.02) as i32; // margin scales with the game height
+    let x = match pos {
+        p if p.ends_with("right") => gx + gw - size.0 - m,
+        p if p.ends_with("center") => gx + (gw - size.0) / 2,
+        _ => gx + m,
+    };
+    let y = if pos.starts_with("bottom") {
+        gy + gh - size.1 - m * 4
+    } else {
+        gy + m
+    };
+    (x, y)
+}
+
+fn watch(app: AppHandle) {
+    let mut shown = false;
+    let mut last_rect = (0, 0, 0, 0);
+    loop {
+        std::thread::sleep(Duration::from_millis(250));
+        let Some(w) = app.get_webview_window("overlay") else {
+            continue;
+        };
+        let game = if ENABLED.load(Ordering::Relaxed) {
+            game_window_rect()
+        } else {
+            None
+        };
+        match game {
+            Some(rect) => {
+                let pos = POSITION.lock().map(|p| p.clone()).unwrap_or_default();
+                if rect != last_rect || !shown {
+                    let size = w
+                        .outer_size()
+                        .map(|s| (s.width as i32, s.height as i32))
+                        .unwrap_or((280, 84));
+                    let (x, y) = place(&pos, rect, size);
+                    let _ = w.set_position(PhysicalPosition::new(x, y));
+                    last_rect = rect;
+                }
+                if !shown {
+                    #[cfg(windows)]
+                    win::show_no_activate(&w);
+                    #[cfg(not(windows))]
+                    let _ = w.show();
+                    shown = true;
+                }
+            }
+            None if shown => {
+                let _ = w.hide();
+                shown = false;
+            }
+            None => {}
+        }
+    }
+}
+
+/// The game window's rectangle when Diablo IV is in the foreground.
+fn game_window_rect() -> Option<(i32, i32, i32, i32)> {
+    #[cfg(windows)]
+    {
+        win::foreground_d4()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+        GetWindowThreadProcessId, SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, SetWindowLongPtrW,
+        ShowWindow, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TRANSPARENT,
+    };
+    use windows::core::PWSTR;
+
+    const GAME_EXE: &str = "diablo iv.exe";
+
+    fn hwnd(w: &tauri::WebviewWindow) -> Option<HWND> {
+        w.hwnd().ok().map(|h| HWND(h.0 as _))
+    }
+
+    pub fn prepare(w: &tauri::WebviewWindow) {
+        let Some(h) = hwnd(w) else { return };
+        unsafe {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            let add =
+                (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0)
+                    as isize;
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex | add);
+            // Keep the overlay out of Desktop Duplication (Windows 10 2004+).
+            let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+        }
+    }
+
+    pub fn show_no_activate(w: &tauri::WebviewWindow) {
+        if let Some(h) = hwnd(w) {
+            unsafe {
+                let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+
+    pub fn foreground_d4() -> Option<(i32, i32, i32, i32)> {
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() {
+                return None;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(fg, Some(&mut pid));
+            if pid == 0 {
+                return None;
+            }
+            let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(
+                proc,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+            .is_ok();
+            let _ = CloseHandle(proc);
+            if !ok {
+                return None;
+            }
+            let path = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
+            if !path.ends_with(GAME_EXE) {
+                return None;
+            }
+            let mut r = RECT::default();
+            GetWindowRect(fg, &mut r).ok()?;
+            Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place;
+
+    #[test]
+    fn top_left_default_scales_with_height() {
+        assert_eq!(place("top-left", (0, 0, 3440, 1440), (280, 84)), (28, 28));
+        assert_eq!(place("top-left", (0, 0, 1920, 1080), (280, 84)), (21, 21));
+        assert_eq!(
+            place("top-right", (0, 0, 3440, 1440), (280, 84)),
+            (3440 - 280 - 28, 28)
+        );
+    }
+}

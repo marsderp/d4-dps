@@ -1,0 +1,11 @@
+[package]
+name = "d4dps"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+d4dps-core = { path = "../core" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png"] }

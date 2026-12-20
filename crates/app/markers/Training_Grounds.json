@@ -1,0 +1,22 @@
+{
+  "name": "Training Grounds",
+  "roi": [
+    0.1027,
+    0.006,
+    0.1696,
+    0.026
+  ],
+  "anchor": "right",
+  "threshold": 0.68,
+  "region": [
+    0.5,
+    0.0,
+    0.5,
+    0.6
+  ],
+  "scales": [
+    0.6,
+    1.6
+  ],
+  "whole_run": false
+}
