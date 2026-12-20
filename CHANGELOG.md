@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.0](https://github.com/marsderp/d4-dps/compare/v0.2.0...v0.3.0) (2026-12-20)
+
+
+### Features
+
+* overlay shows only during a fight, with a more opaque background ([910e27c](https://github.com/marsderp/d4-dps/commit/910e27c6d9ac5f47c691ae264f6d789b17fe514b))
+* remove updater leftovers from %TEMP% ([3c42d72](https://github.com/marsderp/d4-dps/commit/3c42d72f01a2f6048d9518d7c1445a96e75d8f56))
+
+
+### Bug fixes
+
+* hide the overlay whenever Diablo IV is not the active window ([dcbc1dc](https://github.com/marsderp/d4-dps/commit/dcbc1dc4e2b32b364f3873fc1caf4cf5e2f4532e))
+* sessions view showed "null" above the stats ([cdd8045](https://github.com/marsderp/d4-dps/commit/cdd8045fb70487681535148be6031b4b1147c3fc))
+
 ## [0.2.0](https://github.com/marsderp/d4-dps/compare/v0.1.0...v0.2.0) (2026-12-20)
 
 
