@@ -364,6 +364,7 @@ fn run(
         let mut seen_overflows = 0u64;
         let mut run: Option<Run> = None;
         let mut last_checkpoint = Instant::now();
+        let mut was_active = false;
         let mut checkpointed = false;
         let mut last_game_check = Instant::now();
         // The run whose "Dungeon cleared" was already handled, so the session
@@ -390,6 +391,7 @@ fn run(
                 peak = 0.0;
                 biggest = 0.0;
                 fight_start = None;
+                recent.clear();
             }};
         }
 
@@ -623,6 +625,16 @@ fn run(
                 }
             }
 
+            // The fight ended by itself (idle cutoff; saved or, if too short,
+            // dropped): clear the live numbers with it.
+            if was_active && !recorder.active() {
+                pipe.meter.reset_fight();
+                peak = 0.0;
+                biggest = 0.0;
+                fight_start = None;
+                recent.clear();
+            }
+            was_active = recorder.active();
             if last_emit.elapsed() >= Duration::from_millis(100) {
                 last_emit = Instant::now();
                 let r = pipe.report(now_ms);
