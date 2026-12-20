@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.6.0](https://github.com/marsderp/d4-dps/compare/v0.5.1...v0.6.0) (2026-12-20)
+
+
+### Features
+
+* **sessions:** recover a fight cut off by an app crash or Windows shutdown ([d75499d](https://github.com/marsderp/d4-dps/commit/d75499d2a4445ef0af8f518d54afe3a8c2e63010))
+* **sessions:** select, select all and delete sessions; Compare button on each session ([8fd6fa7](https://github.com/marsderp/d4-dps/commit/8fd6fa7227fafb14fca5e4aec08089f71f584422))
+
+
+### Bug fixes
+
+* **activity:** keep a Pit or Tower run one session across floors and loading screens ([dff0f7b](https://github.com/marsderp/d4-dps/commit/dff0f7b34f5780296be4d144a064a3f3f5fd9ede))
+* **live:** clear the live numbers and recent hits when a fight ends by itself ([2c55136](https://github.com/marsderp/d4-dps/commit/2c55136b03bcf7d1d5a193d10084a405cce0fb0a))
+* **settings:** never show a blank Settings page; reload settings or show the error ([ac0035a](https://github.com/marsderp/d4-dps/commit/ac0035a6657946c8ef7a263b946918cbfca337f6))
+
 ## [0.5.1](https://github.com/marsderp/d4-dps/compare/v0.5.0...v0.5.1) (2026-12-20)
 
 
