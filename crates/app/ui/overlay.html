@@ -12,11 +12,14 @@
   .dps b { color: #f2a33a; }
   .sub { font-size: 12px; color: #a3a7b0; font-variant-numeric: tabular-nums; }
   .idle .dps b { color: #a3a7b0; }
+  .act { font-size: 12px; font-weight: 600; color: #f2a33a; letter-spacing: .02em; }
+  .act:empty { display: none; }
 </style>
 </head>
 <body>
 <div class="box idle" id="box">
   <div class="dps">DPS: <b id="v">0.00</b></div>
+  <div class="act" id="act"></div>
   <div class="sub" id="sub">waiting for hits</div>
 </div>
 <script>
@@ -33,9 +36,11 @@
   function render(l) {
     document.getElementById("v").textContent = fmt(l.rollingDps);
     document.getElementById("box").classList.toggle("idle", !l.inFight);
+    // Current activity on its own line (Pit, Tower, Nightmare Dungeon...).
+    document.getElementById("act").textContent = l.activity || "";
     document.getElementById("sub").textContent = l.inFight
-      ? `${fmt(l.fightTotalF)} total · ${secs(l.fightSecs)}${l.activity ? " · " + l.activity : ""}`
-      : (l.activity ? l.activity : "waiting for hits");
+      ? `${fmt(l.fightTotalF)} total · ${secs(l.fightSecs)}`
+      : "waiting for hits";
   }
   T.event.listen("live", (e) => render(e.payload));
   T.event.listen("overlay-settings", (e) => document.documentElement.style.setProperty("--op", e.payload));
