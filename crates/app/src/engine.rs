@@ -187,7 +187,12 @@ fn wanted_output(settings: &Settings) -> u32 {
     }
     crate::overlay::game_center()
         .and_then(|(x, y)| output_at(x, y))
-        .or_else(|| list_outputs().into_iter().find(|o| o.primary).map(|o| o.index))
+        .or_else(|| {
+            list_outputs()
+                .into_iter()
+                .find(|o| o.primary)
+                .map(|o| o.index)
+        })
         .unwrap_or(0)
 }
 
