@@ -1,6 +1,6 @@
 //! In-app updates, same scheme as nidi. The feed is `plugins.updater` in
-//! tauri.conf.json: a `latest.json` on the release host (R2) that the
-//! publish workflow writes. Packages are minisign-signed; the plugin rejects
+//! tauri.conf.json: `latest.json` on the `d4dps-latest` release of
+//! marsderp/packages, which the publish workflow replaces each release. Packages are minisign-signed; the plugin rejects
 //! any package whose signature does not match `pubkey`.
 //!
 //! The UI asks through `update_check` / `update_install` (Settings, and the

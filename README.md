@@ -8,7 +8,7 @@ A DPS meter for Diablo IV that reads only the screen. No memory reading and no i
 - **Compare.** Pick two sessions and compare DPS over time or total damage, aligned at the first hit, either as absolute values or as B as a % of A.
 - **Records.** Highest hit, peak DPS, best average and most damage, plus the top 10 hits and lifetime totals.
 - **Tray and hotkeys.** F9 shows or hides the window and F10 ends a fight; both are configurable. The app can open on startup, minimize to the tray, and exit from the tray.
-- **Updates.** In-app updates work the same way as in nidi: a minisign-signed `latest.json` on R2, plus a manual "Check for updates" in Settings and the tray. Scoop is also supported.
+- **Updates.** In-app updates work the same way as in nidi: a minisign-signed `latest.json` on the `d4dps-latest` release of the public `marsderp/packages` repo, plus a manual "Check for updates" in Settings and the tray. Installs go through Scoop.
 
 ## Requirements
 
@@ -99,18 +99,19 @@ These follow nidi's flow:
 
 - `release-please.yml` keeps a release PR open. Merging it tags `vX.Y.Z` and calls `release.yml`.
 - `release.yml` builds the `.msi` on `windows-latest` and attaches it to the release. If Azure Artifact Signing secrets exist, the build is signed with them.
-- `publish-updates.yml` signs the `.msi` for the updater, uploads it and `latest.json` to R2, then updates `bucket/d4dps.json` in the Scoop bucket. The first release adds that file from `packaging/scoop/d4dps.json`.
+- `publish-updates.yml` collects the `.msi` (`.github/scripts/prepare-release.sh`), signs it for the updater when the key exists and writes `latest.json`, then calls the shared step `marsderp/packages/.github/workflows/publish-app.yml`. That step puts the `.msi` on the `d4dps-v<version>` release of `marsderp/packages`, points `bucket/d4dps.json` in `marsderp/scoop-bucket` at it, and replaces `latest.json` on the `d4dps-latest` release last. The full scheme, shared by all marsderp apps, is in the `marsderp/packages` README.
 
-Repository secrets and variables:
+Install: `scoop bucket add marsderp https://github.com/marsderp/scoop-bucket`, then `scoop install marsderp/d4dps`.
+
+Repository secrets:
 
 | Name | Use |
 | --- | --- |
-| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Updater signing key (`npx @tauri-apps/cli signer generate`). Put the public key in `crates/app/tauri.conf.json` `plugins.updater.pubkey`. Until it is set, the app does not offer updates. |
-| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | Update host. |
-| `SCOOP_BUCKET_TOKEN` (or `HOMEBREW_TAP_TOKEN`) | Push access to the Scoop bucket. |
-| `UPDATE_BASE_URL` (variable) | Public URL of the R2 bucket. The default is `https://d4dps.marsdoo.com`, which is a placeholder. Keep it the same as `plugins.updater.endpoints`. |
-| `SCOOP_BUCKET_REPO` (variable) | Defaults to `marsderp/scoop-bucket`. |
+| `RELEASE_TOKEN` | Fine-grained PAT, Contents read and write on `marsderp/packages` and `marsderp/scoop-bucket`. Without it nothing is published. |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Updater signing key (`npx @tauri-apps/cli signer generate`). Put the public key in `crates/app/tauri.conf.json` `plugins.updater.pubkey`. Until both are set there is no update feed and the app does not offer updates; Scoop still works. |
 | Azure `AZURE_*` secrets | Optional code signing, same as nidi. |
+
+The feed URL in `plugins.updater.endpoints` is baked into every installed copy, so do not rename `marsderp/packages` or the `d4dps-latest` release.
 
 ## Limits
 

@@ -1,10 +1,11 @@
 name: Publish updates
 
-# Signs the .msi of one GitHub Release for the in-app updater and publishes
-# it plus latest.json to the update host (R2), then points the Scoop
-# manifest at the new version. Skips itself until the R2 and signing
-# secrets exist; the Scoop step needs SCOOP_BUCKET_TOKEN (or
-# HOMEBREW_TAP_TOKEN, same as nidi). See README "Releases".
+# Publishes one GitHub Release through the shared marsderp release step
+# (marsderp/packages): the .msi goes to the packages repo's Releases, the
+# Scoop manifest (marsderp/scoop-bucket, bucket/d4dps.json) moves to it, and
+# with the signing key the in-app update feed does too. Called by
+# release.yml; run it by hand with a tag to republish without rebuilding.
+# Skips itself until RELEASE_TOKEN exists. See README "Releases".
 on:
   workflow_call:
     inputs:
@@ -14,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to publish, e.g. v0.1.0
+        description: Release tag to publish, e.g. v0.2.0
         type: string
         required: true
 
@@ -22,60 +23,56 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  prepare:
     runs-on: ubuntu-latest
     outputs:
-      published: ${{ steps.publish.outputs.published }}
+      ready: ${{ steps.check.outputs.ready }}
+      msi: ${{ steps.prep.outputs.msi }}
     steps:
-      - uses: actions/checkout@v7
+      - id: check
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          if [ -z "$RELEASE_TOKEN" ]; then
+            echo "::notice::Secret RELEASE_TOKEN is not set: skipping publishing."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.check.outputs.ready == 'true'
+        uses: actions/checkout@v7
         with:
           sparse-checkout: .github
-      - uses: actions/setup-node@v7
+      - if: steps.check.outputs.ready == 'true'
+        uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Publish to update host
-        id: publish
+      - id: prep
+        if: steps.check.outputs.ready == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
-          UPDATE_BASE_URL: ${{ vars.UPDATE_BASE_URL }}
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_BUCKET: ${{ secrets.R2_BUCKET }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          for v in R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET TAURI_SIGNING_PRIVATE_KEY; do
-            if [ -z "${!v}" ]; then
-              echo "::notice::Secret $v is not set: skipping the update host."
-              exit 0
-            fi
-          done
-          .github/scripts/publish-updates.sh
-          echo "published=true" >> "$GITHUB_OUTPUT"
-
-  scoop:
-    needs: publish
-    if: needs.publish.outputs.published == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
+        run: .github/scripts/prepare-release.sh
+      - if: steps.check.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
         with:
-          sparse-checkout: |
-            .github
-            packaging
-      - name: Update Scoop manifest
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-          UPDATE_BASE_URL: ${{ vars.UPDATE_BASE_URL }}
-          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN || secrets.HOMEBREW_TAP_TOKEN }}
-          SCOOP_BUCKET_REPO: ${{ vars.SCOOP_BUCKET_REPO }}
-        run: |
-          if [ -z "$SCOOP_BUCKET_TOKEN" ]; then
-            echo "::notice::Secret SCOOP_BUCKET_TOKEN is not set: skipping the Scoop manifest."
-            exit 0
-          fi
-          .github/scripts/bump-scoop-bucket.sh
+          name: release-files
+          path: |
+            dist/*.msi
+            dist/latest.json
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: prepare
+    if: needs.prepare.outputs.ready == 'true'
+    uses: marsderp/packages/.github/workflows/publish-app.yml@main
+    with:
+      app: d4dps
+      version: ${{ inputs.tag }}
+      artifact: release-files
+      scoop_file: ${{ needs.prepare.outputs.msi }}
+    secrets:
+      token: ${{ secrets.RELEASE_TOKEN }}

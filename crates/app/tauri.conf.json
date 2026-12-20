@@ -59,7 +59,7 @@
     "updater": {
       "pubkey": "",
       "endpoints": [
-        "https://d4dps.marsdoo.com/latest.json"
+        "https://github.com/marsderp/packages/releases/download/d4dps-latest/latest.json"
       ],
       "windows": {
         "installMode": "passive"

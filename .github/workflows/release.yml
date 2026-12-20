@@ -3,8 +3,9 @@ name: Release build
 # Windows .msi (Diablo IV has no macOS or Linux build). Runs on a release
 # (release-please merge or a pushed v* tag) or by hand. Every run uploads the
 # .msi as an artifact; a release run also attaches it to the GitHub Release,
-# then publish-updates.yml signs it for the in-app updater, publishes
-# latest.json to R2 and bumps the Scoop manifest.
+# then publish-updates.yml hands it to the shared marsderp release step
+# (marsderp/packages), which hosts it, moves the Scoop manifest and, with
+# the signing key, the in-app update feed.
 on:
   push:
     tags: ["v*"]
