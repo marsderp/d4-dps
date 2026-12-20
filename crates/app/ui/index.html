@@ -12,7 +12,7 @@
     <div class="left">
       <div class="brand"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#F2A33A" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l5-6 4 4 8-10"/></svg>D4 DPS</div>
       <nav aria-label="Sections">
-        <button data-view="live" aria-current="page">Live</button>
+        <button data-view="live" aria-current="page">Current</button>
         <button data-view="sessions">Sessions</button>
         <button data-view="records">Records</button>
         <button data-view="settings">Settings</button>
@@ -26,27 +26,28 @@
   </header>
   <main>
     <!-- Live -->
-    <section id="view-live" class="view active" aria-label="Live">
+    <section id="view-live" class="view active" aria-label="Current">
       <div class="live">
         <div class="col">
           <div class="panel hero">
             <div>
-              <div class="muted" style="font-size:13px;font-weight:500">DPS · rolling <span id="win-s">5</span> s</div>
+              <div id="hero-k" class="muted" style="font-size:13px;font-weight:500">DPS · rolling <span id="win-s">5</span> s</div>
               <div id="dps" class="big num">0</div>
             </div>
             <div style="text-align:right;display:flex;flex-direction:column;gap:6px">
-              <div class="muted" style="font-size:13px">Fight average <span id="avg" class="num" style="color:var(--text);font-weight:600">0</span></div>
+              <div class="muted" style="font-size:13px"><span id="avg-k">Fight average</span> <span id="avg" class="num" style="color:var(--text);font-weight:600">0</span></div>
               <div id="idle-note" class="muted" style="font-size:13px">Ends after 10 s without hits</div>
+              <button id="open-last" class="btn small" hidden>Open in Sessions</button>
             </div>
           </div>
           <div class="grid4">
-            <div class="stat"><div class="k">Fight total</div><div id="total" class="v">0</div><div id="secs" class="s">0.0 s</div></div>
+            <div class="stat"><div id="total-k" class="k">Fight total</div><div id="total" class="v">0</div><div id="secs" class="s">0.0 s</div></div>
             <div class="stat"><div class="k">Hits</div><div id="hits" class="v">0</div><div id="rate" class="s">0 per s</div></div>
             <div class="stat"><div class="k">Biggest hit</div><div id="biggest" class="v">0</div><div id="record" class="s">Record: none</div></div>
-            <div class="stat"><div class="k">Peak DPS</div><div id="peak" class="v">0</div><div class="s">this fight</div></div>
+            <div class="stat"><div class="k">Peak DPS</div><div id="peak" class="v">0</div><div id="peak-s" class="s">this fight</div></div>
           </div>
           <div class="panel">
-            <h2>Rolling DPS</h2>
+            <h2 id="chart-k">Rolling DPS</h2>
             <svg id="spark" role="img" aria-label="Rolling DPS, last 60 seconds" width="100%" height="190" viewBox="0 0 570 190" preserveAspectRatio="none"></svg>
           </div>
         </div>

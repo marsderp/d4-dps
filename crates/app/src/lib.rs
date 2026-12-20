@@ -17,7 +17,7 @@ use settings::Settings;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use store::{Records, SessionDetail, SessionRow, Store};
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -76,7 +76,10 @@ fn rename_session(state: State<'_, AppState>, id: i64, label: String) -> CmdResu
 
 #[tauri::command]
 fn delete_session(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    open_store(&state)?.delete(id).map_err(err)
+    open_store(&state)?.delete(id).map_err(err)?;
+    // The all-time record may have come from this session.
+    let _ = state.engine.tx.send(Cmd::RecordsChanged);
+    Ok(())
 }
 
 #[tauri::command]
@@ -183,7 +186,7 @@ fn set_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) 
             .send(Cmd::Reload(Box::new(settings.clone())));
     }
     overlay::apply_settings(&app, &settings);
-    let _ = tauri::Emitter::emit(&app, "settings-changed", &settings);
+    let _ = app.emit("settings-changed", &settings);
     Ok(())
 }
 
@@ -283,7 +286,17 @@ pub fn run() {
                     };
                     let (toggle, end) = st.hotkeys.lock().map(|h| *h).unwrap_or((None, None));
                     if toggle.as_ref() == Some(shortcut) {
-                        toggle_main(app);
+                        // From the overlay's post-run summary: open that
+                        // run's session instead of toggling.
+                        let review = overlay::summary_shown()
+                            .then(|| st.engine.live.lock().ok().and_then(|l| l.last_saved_id))
+                            .flatten();
+                        if let Some(id) = review {
+                            show_main(app);
+                            let _ = app.emit_to("main", "open-session", id);
+                        } else {
+                            toggle_main(app);
+                        }
                     } else if end.as_ref() == Some(shortcut) {
                         let _ = st.engine.tx.send(Cmd::EndFight);
                     }

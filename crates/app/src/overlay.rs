@@ -17,6 +17,21 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static HIDE_IDLE: AtomicBool = AtomicBool::new(true);
 static IN_FIGHT: AtomicBool = AtomicBool::new(false);
+static KEEP_SUMMARY: AtomicBool = AtomicBool::new(true);
+/// A session was saved in this app run, so there is a run to summarize.
+static HAS_SUMMARY: AtomicBool = AtomicBool::new(false);
+/// The post-run summary is on screen right now.
+static SUMMARY_SHOWN: AtomicBool = AtomicBool::new(false);
+
+pub fn set_has_summary(v: bool) {
+    HAS_SUMMARY.store(v, Ordering::Relaxed);
+}
+
+/// The overlay shows the last run's summary (with its "press F9 to review"
+/// hint), so the toggle hotkey should open that session.
+pub fn summary_shown() -> bool {
+    SUMMARY_SHOWN.load(Ordering::Relaxed)
+}
 
 /// Called by the engine about 10 times a second. A fight lasts until the
 /// session's idle cutoff (a whole Pit, Tower or Echoing Hatred run).
@@ -44,6 +59,7 @@ pub fn setup(app: &AppHandle, s: &Settings) {
 pub fn apply_settings(app: &AppHandle, s: &Settings) {
     ENABLED.store(s.overlay_enabled, Ordering::Relaxed);
     HIDE_IDLE.store(s.overlay_hide_idle, Ordering::Relaxed);
+    KEEP_SUMMARY.store(s.overlay_keep_summary, Ordering::Relaxed);
     if let Ok(mut p) = POSITION.lock() {
         *p = s.overlay_position.clone();
     }
@@ -118,9 +134,14 @@ fn watch(app: AppHandle) {
         let Some(w) = app.get_webview_window("overlay") else {
             continue;
         };
+        let in_fight = IN_FIGHT.load(Ordering::Relaxed);
+        let summary = !in_fight
+            && KEEP_SUMMARY.load(Ordering::Relaxed)
+            && HAS_SUMMARY.load(Ordering::Relaxed);
         let wanted = ENABLED.load(Ordering::Relaxed)
-            && (!HIDE_IDLE.load(Ordering::Relaxed) || IN_FIGHT.load(Ordering::Relaxed));
+            && (!HIDE_IDLE.load(Ordering::Relaxed) || in_fight || summary);
         let fg = game_window_rect();
+        SUMMARY_SHOWN.store(wanted && summary && fg.is_some(), Ordering::Relaxed);
         GAME_FRONT.store(fg.is_some(), Ordering::Relaxed);
         if let Some((x, y, gw, gh)) = fg
             && let Ok(mut c) = GAME_CENTER.lock()
