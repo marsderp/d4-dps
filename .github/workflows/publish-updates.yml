@@ -23,11 +23,8 @@ permissions:
   contents: read
 
 jobs:
-  prepare:
+  publish:
     runs-on: ubuntu-latest
-    outputs:
-      ready: ${{ steps.check.outputs.ready }}
-      msi: ${{ steps.prep.outputs.msi }}
     steps:
       - id: check
         env:
@@ -56,23 +53,10 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: .github/scripts/prepare-release.sh
       - if: steps.check.outputs.ready == 'true'
-        uses: actions/upload-artifact@v7
+        uses: marsderp/packages@main
         with:
-          name: release-files
-          path: |
-            dist/*.msi
-            dist/latest.json
-          retention-days: 7
-          if-no-files-found: error
-
-  publish:
-    needs: prepare
-    if: needs.prepare.outputs.ready == 'true'
-    uses: marsderp/packages/.github/workflows/publish-app.yml@main
-    with:
-      app: d4dps
-      version: ${{ inputs.tag }}
-      artifact: release-files
-      scoop_file: ${{ needs.prepare.outputs.msi }}
-    secrets:
-      token: ${{ secrets.RELEASE_TOKEN }}
+          app: d4dps
+          version: ${{ inputs.tag }}
+          dist: dist
+          scoop_file: ${{ steps.prep.outputs.msi }}
+          token: ${{ secrets.RELEASE_TOKEN }}
