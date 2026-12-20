@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    /// Capture the monitor Diablo IV is on (follows the game window).
+    pub monitor_auto: bool,
+    /// Capture index used when `monitor_auto` is off.
     pub monitor: u32,
     pub ui_scale: f32,
     pub session_idle_s: f32,
@@ -24,8 +27,8 @@ pub struct Settings {
     pub close_to_tray: bool,
     pub minimize_to_tray: bool,
     pub check_updates: bool,
-    /// Count white (plain) damage numbers. Off by default: it is unclear
-    /// whether they are player damage.
+    /// Count white (plain) damage numbers. On by default: in high-end builds
+    /// white numbers can be the biggest hits.
     pub count_white: bool,
     /// The game shows full damage numbers ("104,676,656") instead of
     /// abbreviated ones ("104.6M").
@@ -34,11 +37,16 @@ pub struct Settings {
     /// right screen edge, and all values are fractions of the screen height,
     /// so it works on 16:9, 21:9 and 32:9 alike.
     pub activity_roi: [f32; 4],
+    /// Settings file format. Missing in files written before 0.4.0.
+    pub version: u32,
 }
+
+const SETTINGS_VERSION: u32 = 1;
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            monitor_auto: true,
             monitor: 0,
             ui_scale: 1.0,
             session_idle_s: 10.0,
@@ -55,10 +63,11 @@ impl Default for Settings {
             close_to_tray: true,
             minimize_to_tray: true,
             check_updates: true,
-            count_white: false,
+            count_white: true,
             full_numbers: false,
             // The activity tracker under the minimap (measured on 21:9).
             activity_roi: [0.01, 0.23, 0.30, 0.14],
+            version: SETTINGS_VERSION,
         }
     }
 }
@@ -71,8 +80,20 @@ impl Settings {
     pub fn load(dir: &Path) -> Self {
         std::fs::read_to_string(Self::path(dir))
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
+            .and_then(|s| Self::parse(&s))
             .unwrap_or_default()
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let v: serde_json::Value = serde_json::from_str(text).ok()?;
+        let old = v.get("version").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+        let mut s: Self = serde_json::from_value(v).ok()?;
+        // 0 -> 1: "Count white numbers" became on by default.
+        if old < 1 {
+            s.count_white = true;
+        }
+        s.version = SETTINGS_VERSION;
+        Some(s)
     }
 
     pub fn save(&self, dir: &Path) -> anyhow::Result<()> {
@@ -100,5 +121,24 @@ impl Settings {
             c.templates_dir = Some(dir.join("templates").to_string_lossy().into_owned());
         }
         c
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_file_turns_white_on() {
+        let s = Settings::parse(r#"{"countWhite": false, "monitor": 1}"#).unwrap();
+        assert!(s.count_white);
+        assert_eq!(s.monitor, 1);
+        assert_eq!(s.version, SETTINGS_VERSION);
+    }
+
+    #[test]
+    fn current_file_keeps_choice() {
+        let s = Settings::parse(r#"{"countWhite": false, "version": 1}"#).unwrap();
+        assert!(!s.count_white);
     }
 }

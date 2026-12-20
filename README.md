@@ -118,4 +118,4 @@ The feed URL in `plugins.updater.endpoints` is baked into every installed copy, 
 - Only numbers that appear on screen can be counted. Damage hidden by other numbers, effects or the HUD is missed, so totals tend to be a little low.
 - Rounded suffixes (`92.4B`) lose precision below the shown digits.
 - Damage over time is counted only when it shows as numbers.
-- White numbers are not counted by default (**Settings > Count white numbers**), because it is unclear whether they are your damage.
+- White numbers are counted by default, because they can be the biggest hits. Turn off **Settings > Count white numbers** if numbers that are not yours get counted.
