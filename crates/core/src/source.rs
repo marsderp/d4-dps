@@ -79,7 +79,7 @@ impl Video {
                 "-select_streams",
                 "v:0",
                 "-show_entries",
-                "stream=width,height,r_frame_rate",
+                "stream=width,height,r_frame_rate,color_space",
                 "-of",
                 "csv=p=0",
             ])
@@ -102,9 +102,23 @@ impl Video {
             let d: f64 = r.next().and_then(|s| s.parse().ok()).unwrap_or(1.0);
             if d > 0.0 { n / d } else { 60.0 }
         });
+        // Recorders (OBS, ShadowPlay) often leave HD video untagged, and
+        // ffmpeg then decodes it as BT.601, which shifts hues by several
+        // degrees (D4's damage yellow moves from ~54 to ~60). HD is BT.709
+        // by convention, so use that unless the file says otherwise.
+        let space = parts.get(3).map(|s| s.trim()).unwrap_or("");
+        let untagged = space.is_empty() || space == "unknown";
+        let mut vf = Vec::new();
+        if untagged && h >= 720 {
+            vf = vec![
+                "-vf",
+                "scale=in_color_matrix=bt709:in_range=tv:out_range=pc",
+            ];
+        }
         let child = Command::new("ffmpeg")
             .args(["-v", "error", "-i"])
             .arg(path)
+            .args(&vf)
             .args(["-f", "rawvideo", "-pix_fmt", "bgra", "-"])
             .stdout(Stdio::piped())
             .stdin(Stdio::null())

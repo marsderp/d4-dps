@@ -110,6 +110,8 @@ pub fn extract_glyphs(frame: &Frame, cfg: &Config, dir: &Path, start: usize) -> 
 /// holds exactly one damage number whose text is `text`, e.g. "2,556k".
 /// Every color class is used, counted or not. Writes one template per
 /// character into `dir` unless the file exists and `overwrite` is false.
+/// With `variant`, an existing template is kept and the glyph is added as
+/// the next `<char>@<n>.png` variant instead.
 /// Returns the characters written.
 pub fn label_glyphs(
     frame: &Frame,
@@ -118,6 +120,7 @@ pub fn label_glyphs(
     text: &str,
     dir: &Path,
     overwrite: bool,
+    variant: bool,
 ) -> Result<String> {
     let mut cfg = cfg.clone();
     for c in &mut cfg.colors {
@@ -152,8 +155,13 @@ pub fn label_glyphs(
     std::fs::create_dir_all(dir)?;
     let mut written = String::new();
     for (c, ch) in glyphs.iter().zip(chars) {
-        let path = dir.join(crate::glyph::template_file(ch));
-        if path.exists() && !overwrite {
+        let mut path = dir.join(crate::glyph::template_file(ch));
+        if path.exists() && variant {
+            match crate::glyph::next_template_path(dir, ch) {
+                Some(p) => path = p,
+                None => continue,
+            }
+        } else if path.exists() && !overwrite {
             continue;
         }
         let mut img = image::GrayImage::new(c.w(), c.h());

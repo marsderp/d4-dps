@@ -86,6 +86,9 @@ enum Cmd {
         out: PathBuf,
         #[arg(long)]
         overwrite: bool,
+        /// Keep existing templates and add these as extra variants (`8@1.png`).
+        #[arg(long)]
+        variant: bool,
     },
     /// Write the default config (and the synthetic font as template examples).
     InitConfig,
@@ -279,6 +282,7 @@ fn main() -> Result<()> {
             text,
             out,
             overwrite,
+            variant,
         } => {
             let img = image::open(&screenshot)
                 .with_context(|| format!("opening {}", screenshot.display()))?
@@ -297,6 +301,7 @@ fn main() -> Result<()> {
                 &text,
                 &out,
                 overwrite,
+                variant,
             )?;
             println!("{text}: wrote [{w}] to {}", out.display());
         }

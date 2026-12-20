@@ -117,26 +117,28 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             ui_scale: 1.0,
-            roi: [0.15, 0.05, 0.70, 0.80],
+            roi: [0.12, 0.0, 0.76, 0.86],
             glyph_height_ref: [10.0, 48.0],
             max_gap_frac: 0.8,
             max_glyph_dist: 0.22,
             require_suffix: true,
             min_chars: 3,
             colors: vec![
-                // Normal damage, measured on a 3440x1440 dummy screenshot:
-                // "92.4B" fill is about RGB(193,176,101), no outline.
+                // Normal damage (pale yellow). Measured on 3440x1440
+                // screenshots (hue 49-54, fading to RGB(193,176,101)) and a
+                // 1440p Pit recording (hue 56-58 median, BT.709 decode).
                 ColorClass {
                     name: "normal".into(),
                     h_min: 42.0,
-                    h_max: 58.0,
-                    s_min: 0.30,
+                    h_max: 64.0,
+                    s_min: 0.25,
                     s_max: 0.68,
                     v_min: 0.55,
                     v_max: 1.0,
                     count: true,
                 },
-                // Not measured yet (need footage): starting guesses.
+                // Saturated orange-yellow, seen once in the Pit recording
+                // ("136B", about RGB(243,179,42), hue 34).
                 ColorClass {
                     name: "critical".into(),
                     h_min: 22.0,
@@ -147,6 +149,8 @@ impl Default for Config {
                     v_max: 1.0,
                     count: true,
                 },
+                // Unconfirmed: in the Pit recording vulnerable hits are
+                // normal yellow numbers under a "Vulnerable" label.
                 ColorClass {
                     name: "vulnerable".into(),
                     h_min: 265.0,

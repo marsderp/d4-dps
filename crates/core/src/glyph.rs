@@ -22,6 +22,35 @@ pub fn template_file(ch: char) -> String {
     }
 }
 
+/// The template file for `ch` and its existing `@n` variants.
+pub fn template_paths(dir: &Path, ch: char) -> Vec<std::path::PathBuf> {
+    let main = template_file(ch);
+    let stem = main.trim_end_matches(".png").to_string();
+    let mut out = Vec::new();
+    if dir.join(&main).exists() {
+        out.push(dir.join(&main));
+    }
+    for n in 1..10 {
+        let p = dir.join(format!("{stem}@{n}.png"));
+        if p.exists() {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// First free variant path for `ch` (the plain name if unused).
+pub fn next_template_path(dir: &Path, ch: char) -> Option<std::path::PathBuf> {
+    let main = template_file(ch);
+    if !dir.join(&main).exists() {
+        return Some(dir.join(main));
+    }
+    let stem = main.trim_end_matches(".png").to_string();
+    (1..10)
+        .map(|n| dir.join(format!("{stem}@{n}.png")))
+        .find(|p| !p.exists())
+}
+
 #[derive(Clone)]
 pub struct Template {
     pub ch: char,
@@ -86,26 +115,31 @@ impl GlyphSet {
 
     /// Load `<dir>/<ch>.png` for each glyph char. Foreground = luminance > 127 with alpha > 127.
     /// Missing files are skipped (e.g. no Q.png until you see one in game).
+    /// Load `<char>.png` (lowercase letters: `<char>_lower.png`) plus any
+    /// variants `<same stem>@<n>.png`, for example `8@1.png` cut from a
+    /// different capture. Each variant is matched like its own template.
     pub fn load_dir(dir: &Path) -> Result<Self> {
         let mut items = Vec::new();
+        let mut chars = 0;
         for &ch in GLYPH_CHARS {
-            let p = dir.join(template_file(ch));
-            if !p.exists() {
-                continue;
+            let mut found = false;
+            for p in template_paths(dir, ch) {
+                let img = image::open(&p)
+                    .with_context(|| format!("loading {}", p.display()))?
+                    .to_rgba8();
+                let (w, h) = (img.width() as usize, img.height() as usize);
+                let bits: Vec<bool> = img
+                    .pixels()
+                    .map(|p| p[3] > 127 && (p[0] as u32 + p[1] as u32 + p[2] as u32) > 3 * 127)
+                    .collect();
+                let (bits, w, h) = crop(&bits, w, h);
+                items.push((ch, bits, w, h));
+                found = true;
             }
-            let img = image::open(&p)
-                .with_context(|| format!("loading {}", p.display()))?
-                .to_rgba8();
-            let (w, h) = (img.width() as usize, img.height() as usize);
-            let bits: Vec<bool> = img
-                .pixels()
-                .map(|p| p[3] > 127 && (p[0] as u32 + p[1] as u32 + p[2] as u32) > 3 * 127)
-                .collect();
-            let (bits, w, h) = crop(&bits, w, h);
-            items.push((ch, bits, w, h));
+            chars += found as usize;
         }
         anyhow::ensure!(
-            items.len() >= 10,
+            chars >= 10,
             "need at least 0-9 templates in {}",
             dir.display()
         );
