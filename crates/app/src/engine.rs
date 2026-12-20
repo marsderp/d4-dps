@@ -5,7 +5,9 @@
 use crate::settings::Settings;
 use crate::store::Store;
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
+use d4dps_core::ocr::Detection;
 use d4dps_core::session::SessionRecorder;
+use d4dps_core::tracker::DamageEvent;
 use d4dps_core::{OwnedFrame, Pipeline, format_short};
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -98,6 +100,8 @@ pub enum Cmd {
     Reload(Box<Settings>),
     /// Save the current HUD area as the marker for this activity name.
     TeachActivity(String),
+    /// Sessions were deleted: read the all-time record hit again.
+    RecordsChanged,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -319,6 +323,10 @@ fn run(
     };
     let checkpoint = db_path.with_file_name("unsaved_session.json");
     let recovered = recover(&mut store, &checkpoint);
+    let snapshots = SnapshotWriter::spawn(db_path.with_file_name("hit_snapshots"));
+    // Last session saved in this app run: the overlay's post-run summary and
+    // the "review" hotkey open it. Kept across settings reloads.
+    let mut last_saved: Option<i64> = None;
     'outer: loop {
         let cfg = settings.core_config(&config_dir);
         let roi = cfg.roi;
@@ -371,7 +379,6 @@ fn run(
         let mut fight_start: Option<f64> = None;
         let mut frame_ms_avg = 0.0f64;
         let mut now_ms = 0.0f64;
-        let mut last_saved: Option<i64> = None;
         let (mut w, mut h) = (0, 0);
         let act = ActivityWorker::spawn(config_dir.join("activities"));
         let mut activity: Option<String> = None;
@@ -424,6 +431,12 @@ fn run(
                         continue 'outer;
                     }
                     Ok(Cmd::EndFight) => end_fight!(),
+                    Ok(Cmd::RecordsChanged) => {
+                        record_hit = store
+                            .as_ref()
+                            .and_then(|s| s.record_hit().ok())
+                            .unwrap_or(0.0);
+                    }
                     Ok(Cmd::TeachActivity(name)) => {
                         teach = Some(name);
                         source.request_full();
@@ -499,6 +512,7 @@ fn run(
             let mut cleared_now = false;
             let mut hud_now: Option<bool> = None;
             let mut taught: Option<Result<String, String>> = None;
+            let mut snap: Option<(OwnedFrame, Vec<Detection>)> = None;
             // Read the screen only while Diablo IV is in front: anything else
             // (a browser, a video, the desktop after the game closed) can
             // show text that looks like damage numbers.
@@ -529,6 +543,9 @@ fn run(
                 events = pipe.events.clone();
                 // A "0" read is never a hit.
                 events.retain(|e| e.correction || e.delta > 0);
+                if settings.hit_snapshots && events.iter().any(|e| !e.correction) {
+                    snap = Some((frame.clone(), pipe.detections.clone()));
+                }
                 new_overflows = pipe.overflows_seen - seen_overflows;
                 seen_overflows = pipe.overflows_seen;
             });
@@ -610,6 +627,9 @@ fn run(
             }
             match got {
                 Ok(true) => {
+                    if let Some((frame, dets)) = snap.take() {
+                        snapshots.send(frame, dets, &events);
+                    }
                     for e in &events {
                         if !e.correction {
                             recent.push_front((e.t_ms, e.text.clone(), e.class));
@@ -666,6 +686,7 @@ fn run(
                 let r = pipe.report(now_ms);
                 let in_fight = recorder.active();
                 crate::overlay::set_in_fight(in_fight);
+                crate::overlay::set_has_summary(last_saved.is_some());
                 if !in_fight && fight_start.is_some() && r.fight_hits == 0 {
                     fight_start = None;
                 }
@@ -851,5 +872,49 @@ impl ActivityWorker {
 
     fn idle(&self) -> bool {
         !self.busy.load(std::sync::atomic::Ordering::Relaxed) && self.tx.is_empty()
+    }
+}
+
+type SnapJob = (u64, OwnedFrame, Vec<Detection>, Vec<DamageEvent>);
+
+/// Writes "Save hit snapshots" files on its own thread, so PNG encoding
+/// never slows the meter. Frames are dropped while it is busy, and it stops
+/// after `MAX` frames per app run to bound disk use.
+struct SnapshotWriter {
+    tx: crossbeam_channel::Sender<SnapJob>,
+    n: std::cell::Cell<u64>,
+}
+
+impl SnapshotWriter {
+    const MAX: u64 = 400;
+
+    fn spawn(dir: PathBuf) -> Self {
+        let (tx, rx) = crossbeam_channel::bounded::<SnapJob>(4);
+        std::thread::Builder::new()
+            .name("hit-snapshots".into())
+            .spawn(move || {
+                for (n, frame, dets, events) in rx {
+                    if let Err(e) =
+                        d4dps_core::snapshot::write(&dir, n, wall_ms(), &frame, &dets, &events)
+                    {
+                        eprintln!("hit snapshot: {e:#}");
+                    }
+                }
+            })
+            .ok();
+        Self {
+            tx,
+            n: std::cell::Cell::new(0),
+        }
+    }
+
+    fn send(&self, frame: OwnedFrame, dets: Vec<Detection>, events: &[DamageEvent]) {
+        let n = self.n.get();
+        if n >= Self::MAX || !events.iter().any(|e| !e.correction) {
+            return;
+        }
+        if self.tx.try_send((n, frame, dets, events.to_vec())).is_ok() {
+            self.n.set(n + 1);
+        }
     }
 }

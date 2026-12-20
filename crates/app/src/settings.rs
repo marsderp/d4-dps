@@ -20,6 +20,9 @@ pub struct Settings {
     pub overlay_opacity: f32,
     /// Show the overlay only while a fight is going on.
     pub overlay_hide_idle: bool,
+    /// After a fight, keep the overlay up with that run's summary and DPS
+    /// sparkline until the next fight starts.
+    pub overlay_keep_summary: bool,
     pub hotkey_toggle: String,
     pub hotkey_end_fight: String,
     pub open_on_startup: bool,
@@ -33,6 +36,9 @@ pub struct Settings {
     /// The game shows full damage numbers ("104,676,656") instead of
     /// abbreviated ones ("104.6M").
     pub full_numbers: bool,
+    /// Debug: save the screen crop and parsed value of every counted hit
+    /// to `hit_snapshots` in the data folder.
+    pub hit_snapshots: bool,
     /// HUD area saved by "Teach this activity": x is the distance from the
     /// right screen edge, and all values are fractions of the screen height,
     /// so it works on 16:9, 21:9 and 32:9 alike.
@@ -56,6 +62,7 @@ impl Default for Settings {
             overlay_position: "top-left".into(),
             overlay_opacity: 0.88,
             overlay_hide_idle: true,
+            overlay_keep_summary: true,
             hotkey_toggle: "F9".into(),
             hotkey_end_fight: "F10".into(),
             open_on_startup: false,
@@ -65,6 +72,7 @@ impl Default for Settings {
             check_updates: true,
             count_white: true,
             full_numbers: false,
+            hit_snapshots: false,
             // The activity tracker under the minimap (measured on 21:9).
             activity_roi: [0.01, 0.23, 0.30, 0.14],
             version: SETTINGS_VERSION,
