@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.9.0](https://github.com/marsderp/d4-dps/compare/v0.8.0...v0.9.0) (2026-12-20)
+
+
+### Features
+
+* **app:** new app icon, tray capturing icon and header logo ([#12](https://github.com/marsderp/d4-dps/issues/12)) ([73aebbd](https://github.com/marsderp/d4-dps/commit/73aebbd2d60df646c5fadeaa5a88827d5a37d8e4))
+* **tray:** red capturing icon while damage is being read ([28a7767](https://github.com/marsderp/d4-dps/commit/28a77671140bb928ce8400c11595ced6f148d320))
+
+
+### Bug fixes
+
+* **meter:** don't read damage while the inventory is open ([6bea276](https://github.com/marsderp/d4-dps/commit/6bea276d9e8aa9626e58537c594eede4bd879d0f))
+
 ## [0.8.0](https://github.com/marsderp/d4-dps/compare/v0.7.0...v0.8.0) (2026-12-20)
 
 
