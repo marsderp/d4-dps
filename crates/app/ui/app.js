@@ -181,7 +181,7 @@ async function loadDetail(id) {
   box.replaceChildren(
     el("div", { class: "titlerow" }, name, cmp, del),
     el("div", { class: "muted", style: "font-size:12px;margin-top:-10px;padding-left:6px" }, `${when(s.startedAtMs)} · ${clock(s.durationS)}`),
-    notes(s),
+    ...[notes(s)].filter(Boolean),
     el("div", { class: "grid4" },
       stat("Total damage", s.total, `${s.hits} hits`),
       stat("Average DPS", fmt(s.avgDps), clock(s.durationS)),
