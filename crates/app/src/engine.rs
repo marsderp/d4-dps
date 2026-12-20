@@ -9,16 +9,72 @@ use d4dps_core::session::SessionRecorder;
 use d4dps_core::{OwnedFrame, Pipeline, format_short};
 use serde::Serialize;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
-/// How long a run (Pit, Tower, Echoing Hatred) stays one session after its
-/// tracker was last seen. Covers a quick look at the inventory or the map,
-/// which hide the tracker; after that the run counts as aborted and its
-/// session ends.
+/// A run (Pit, Tower, Echoing Hatred) is one session from its tracker's
+/// first sighting until "Dungeon cleared" or an abort. Loading screens and
+/// fades between floors hide the whole HUD, tracker included, so they do
+/// not count. Aborted means: after such a screen the HUD is back without the
+/// tracker (you are in town) for this long.
 const RUN_GRACE: Duration = Duration::from_secs(5);
+/// Tracker missing this long with no loading screen (a panel left open, a
+/// missed detection): the run is over anyway.
+const RUN_MAX_GAP: Duration = Duration::from_secs(120);
+/// How often the fight in progress is written to disk, so a crash, power
+/// loss or Windows shutdown loses at most this much of it.
+const CHECKPOINT: Duration = Duration::from_secs(10);
+/// How often to check that Diablo IV is still running.
+const GAME_CHECK: Duration = Duration::from_secs(2);
+
+/// The whole run being recorded.
+struct Run {
+    name: String,
+    /// Tracker last seen.
+    seen: Instant,
+    /// A loading screen or fade (no HUD) happened since then.
+    left_hud: bool,
+    /// HUD back without the tracker since.
+    hud_back: Option<Instant>,
+}
+
+impl Run {
+    fn new(name: String, now: Instant) -> Self {
+        Self {
+            name,
+            seen: now,
+            left_hud: false,
+            hud_back: None,
+        }
+    }
+
+    /// Tracker not found at `now`; `hud` is whether the game HUD shows
+    /// (`None`: no HUD marker, treated as a loading screen seen and HUD up).
+    fn missing(&mut self, hud: Option<bool>, now: Instant) {
+        match hud {
+            Some(false) => {
+                self.left_hud = true;
+                self.hud_back = None;
+            }
+            Some(true) | None => {
+                if hud.is_none() {
+                    self.left_hud = true;
+                }
+                if self.left_hud {
+                    self.hud_back.get_or_insert(now);
+                }
+            }
+        }
+    }
+
+    fn aborted(&self, now: Instant) -> bool {
+        self.hud_back
+            .is_some_and(|t| now.duration_since(t) > RUN_GRACE)
+            || now.duration_since(self.seen) > RUN_MAX_GAP
+    }
+}
 
 pub enum Cmd {
     EndFight,
@@ -245,6 +301,8 @@ fn run(
             None
         }
     };
+    let checkpoint = db_path.with_file_name("unsaved_session.json");
+    let recovered = recover(&mut store, &checkpoint);
     'outer: loop {
         let cfg = settings.core_config(&config_dir);
         let roi = cfg.roi;
@@ -304,14 +362,19 @@ fn run(
         // Last whole-run activity seen and when: menus, the map and loading
         // screens hide the tracker for a while without ending the run.
         let mut seen_overflows = 0u64;
-        let mut run: Option<(String, Instant)> = None;
+        let mut run: Option<Run> = None;
+        let mut last_checkpoint = Instant::now();
+        let mut checkpointed = false;
+        let mut last_game_check = Instant::now();
         // The run whose "Dungeon cleared" was already handled, so the session
         // is not ended again while the cleared tracker stays on screen.
         let mut cleared_run: Option<String> = None;
         let mut activity_votes: std::collections::HashMap<String, u32> = Default::default();
         let mut last_full_req = Instant::now();
         let mut teach: Option<String> = None;
-        let mut notice: Option<String> = None;
+        let mut notice: Option<String> = recovered.then(|| {
+            "Recovered a fight that was not saved when the app or Windows last closed.".to_string()
+        });
         let activity_roi = settings.activity_roi;
 
         // End the fight: save its session (if any) and clear the live
@@ -359,6 +422,42 @@ fn run(
                 }
             }
 
+            // Checkpoint the fight in progress; drop the file once it ended
+            // (it was saved or discarded the normal way).
+            if last_checkpoint.elapsed() >= CHECKPOINT {
+                last_checkpoint = Instant::now();
+                match recorder.snapshot() {
+                    Some(mut rec) => {
+                        rec.summary.label = leading(&activity_votes);
+                        checkpointed = write_checkpoint(&checkpoint, &rec).is_ok();
+                    }
+                    None if checkpointed => {
+                        let _ = std::fs::remove_file(&checkpoint);
+                        checkpointed = false;
+                    }
+                    None => {}
+                }
+            }
+            if checkpointed && !recorder.active() {
+                let _ = std::fs::remove_file(&checkpoint);
+                checkpointed = false;
+            }
+            // Diablo IV closed or crashed: end the run (and any fight) now.
+            if last_game_check.elapsed() >= GAME_CHECK {
+                last_game_check = Instant::now();
+                if (run.is_some() || recorder.active())
+                    && std::env::var_os("D4DPS_REPLAY").is_none()
+                    && crate::overlay::game_running() == Some(false)
+                {
+                    let left = run.take().map(|r| r.name);
+                    cleared_run = None;
+                    end_fight!();
+                    notice = Some(match left {
+                        Some(n) => format!("Diablo IV closed. {n} run ended and saved."),
+                        None => "Diablo IV closed. Fight saved.".into(),
+                    });
+                }
+            }
             if last_full_req.elapsed() >= Duration::from_secs(1) {
                 last_full_req = Instant::now();
                 source.request_full();
@@ -379,6 +478,7 @@ fn run(
             let mut new_overflows = 0u64;
             let mut hold_next: Option<bool> = None;
             let mut cleared_now = false;
+            let mut hud_now: Option<bool> = None;
             let mut taught: Option<Result<String, String>> = None;
             let got = source.next(&mut |frame: &OwnedFrame, full: bool| {
                 full_frame_seen = full;
@@ -407,10 +507,11 @@ fn run(
             let _ = full_frame_seen;
             while let Ok(r) = act.rx.try_recv() {
                 match r {
-                    ActResult::Detected(found, cleared) => {
+                    ActResult::Detected(found, cleared, hud) => {
                         hold_next = Some(found.as_ref().is_some_and(|f| f.1));
                         activity = found.map(|f| f.0);
                         cleared_now = cleared;
+                        hud_now = hud;
                     }
                     ActResult::Taught(t) => taught = Some(t),
                 }
@@ -429,25 +530,33 @@ fn run(
                         run = None;
                     } else {
                         cleared_run = None;
-                        // A different run (Pit -> Tower) ends the current one.
-                        if let Some((prev, _)) = &run
-                            && *prev != name
-                            && let Some(rec) = recorder.finish()
-                        {
-                            last_saved =
-                                save(&mut store, rec.clone(), &mut activity_votes).or(last_saved);
+                        match &mut run {
+                            // A different run (Pit -> Tower) ends the current
+                            // one, but only across a loading screen: inside a
+                            // run a one-off misread keeps the run as it is.
+                            Some(r) if r.name != name && r.left_hud => {
+                                end_fight!();
+                                run = Some(Run::new(name, now));
+                            }
+                            Some(r) => {
+                                r.seen = now;
+                                r.left_hud = false;
+                                r.hud_back = None;
+                            }
+                            None => run = Some(Run::new(name, now)),
                         }
-                        run = Some((name, now));
                     }
-                } else if run
-                    .as_ref()
-                    .is_some_and(|(_, seen)| now.duration_since(*seen) > RUN_GRACE)
-                {
-                    // Tracker gone: the run was left or aborted. End its
-                    // session now rather than after the idle cutoff.
-                    run = None;
-                    cleared_run = None;
-                    end_fight!();
+                } else if let Some(r) = &mut run {
+                    r.missing(hud_now, now);
+                    if r.aborted(now) {
+                        // Back in town without the tracker: the run was left
+                        // or aborted. End its session now.
+                        let name = r.name.clone();
+                        run = None;
+                        cleared_run = None;
+                        end_fight!();
+                        notice = Some(format!("{name} left. Session saved."));
+                    }
                 } else if !h {
                     cleared_run = None;
                 }
@@ -584,11 +693,7 @@ fn save(
     votes: &mut std::collections::HashMap<String, u32>,
 ) -> Option<i64> {
     // Label with the activity seen most during the session.
-    rec.summary.label = votes
-        .iter()
-        .max_by_key(|(_, n)| **n)
-        .map(|(k, _)| k.clone())
-        .unwrap_or_else(|| "Other".into());
+    rec.summary.label = leading(votes);
     votes.clear();
     let id = store
         .as_mut()?
@@ -596,6 +701,35 @@ fn save(
         .map_err(|e| eprintln!("saving session: {e:#}"))
         .ok()?;
     Some(id)
+}
+
+fn leading(votes: &std::collections::HashMap<String, u32>) -> String {
+    votes
+        .iter()
+        .max_by_key(|(_, n)| **n)
+        .map(|(k, _)| k.clone())
+        .unwrap_or_else(|| "Other".into())
+}
+
+fn write_checkpoint(path: &Path, rec: &d4dps_core::session::SessionRecord) -> anyhow::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(rec)?)?;
+    std::fs::rename(tmp, path)?;
+    Ok(())
+}
+
+/// Save a fight left by a crash or shutdown (see `CHECKPOINT`).
+fn recover(store: &mut Option<Store>, path: &Path) -> bool {
+    let Ok(text) = std::fs::read(path) else {
+        return false;
+    };
+    let rec: Option<d4dps_core::session::SessionRecord> = serde_json::from_slice(&text).ok();
+    let saved = match (rec, store.as_mut()) {
+        (Some(rec), Some(st)) => st.save(&rec).is_ok(),
+        _ => false,
+    };
+    let _ = std::fs::remove_file(path);
+    saved
 }
 
 fn set_status(app: &AppHandle, live: &Arc<Mutex<LiveState>>, status: String, capturing: bool) {
@@ -615,9 +749,10 @@ struct ActJob {
 }
 
 enum ActResult {
-    /// (activity name, whole run) or nothing recognized, and whether a
-    /// run-end marker ("Dungeon cleared") shows.
-    Detected(Option<(String, bool)>, bool),
+    /// (activity name, whole run) or nothing recognized, whether a run-end
+    /// marker ("Dungeon cleared") shows, and whether the game HUD shows
+    /// (only looked for when no activity is found).
+    Detected(Option<(String, bool)>, bool, Option<bool>),
     Taught(Result<String, String>),
 }
 
@@ -656,7 +791,12 @@ impl ActivityWorker {
                         .map(|(m, _)| (m.spec.name.clone(), m.spec.whole_run));
                     // Only worth the search while a run's tracker shows.
                     let cleared = found.as_ref().is_some_and(|f| f.1) && det.run_ended(&view);
-                    let _ = out.send(ActResult::Detected(found, cleared));
+                    let hud = if found.is_none() {
+                        det.hud_visible(&view)
+                    } else {
+                        Some(true)
+                    };
+                    let _ = out.send(ActResult::Detected(found, cleared, hud));
                     b.store(false, std::sync::atomic::Ordering::Relaxed);
                 }
             })

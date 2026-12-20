@@ -59,6 +59,11 @@ pub struct MarkerSpec {
     /// the current whole run is over and its session ends right away.
     #[serde(default)]
     pub ends_run: bool,
+    /// Not an activity: part of the in-game HUD (the statue beside the skill
+    /// bar). Missing on loading screens, fades and cutscenes, which tells a
+    /// floor change apart from leaving the run.
+    #[serde(default)]
+    pub hud: bool,
 }
 
 fn yes() -> bool {
@@ -398,7 +403,7 @@ impl ActivityDetector {
         self.markers
             .iter()
             .enumerate()
-            .filter(|(_, m)| !m.spec.ends_run)
+            .filter(|(_, m)| !m.spec.ends_run && !m.spec.hud)
             .map(|(i, m)| {
                 (
                     m,
@@ -422,10 +427,20 @@ impl ActivityDetector {
             .any(|m| m.score(frame) >= m.spec.threshold)
     }
 
+    /// Whether the game HUD shows, or `None` without a HUD marker.
+    pub fn hud_visible(&self, frame: &Frame) -> Option<bool> {
+        let hud: Vec<_> = self.markers.iter().filter(|m| m.spec.hud).collect();
+        if hud.is_empty() {
+            return None;
+        }
+        Some(hud.iter().any(|m| m.score(frame) >= m.spec.threshold))
+    }
+
     /// Full search for every marker (tests, one-off screenshots).
     pub fn detect_full(&self, frame: &Frame) -> Option<(&str, f32)> {
         self.markers
             .iter()
+            .filter(|m| !m.spec.ends_run && !m.spec.hud)
             .map(|m| (m, m.score(frame)))
             .filter(|(m, s)| *s >= m.spec.threshold)
             .max_by(|a, b| a.1.total_cmp(&b.1))
@@ -447,6 +462,7 @@ pub fn teach(frame: &Frame, name: &str, roi: [f32; 4], anchor: Anchor, dir: &Pat
             scales: default_scales(),
             whole_run: true,
             ends_run: false,
+            hud: false,
         },
         dir,
     )

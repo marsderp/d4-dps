@@ -152,6 +152,18 @@ fn watch(app: AppHandle) {
     }
 }
 
+/// Whether Diablo IV is running at all (`None`: unknown, or not Windows).
+pub fn game_running() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        win::game_running()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// The game window's rectangle when Diablo IV is in the foreground.
 fn game_window_rect() -> Option<(i32, i32, i32, i32)> {
     #[cfg(windows)]
@@ -218,6 +230,43 @@ mod win {
         hwnd(w).is_some_and(|h| unsafe { IsWindowVisible(h).as_bool() })
     }
 
+    fn is_game(pid: u32) -> bool {
+        unsafe {
+            let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(
+                proc,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+            .is_ok();
+            let _ = CloseHandle(proc);
+            ok && String::from_utf16_lossy(&buf[..len as usize])
+                .to_lowercase()
+                .ends_with(GAME_EXE)
+        }
+    }
+
+    /// Whether a Diablo IV process exists (`None` if the list failed).
+    pub fn game_running() -> Option<bool> {
+        let mut pids = vec![0u32; 4096];
+        let mut needed = 0u32;
+        unsafe {
+            windows::Win32::System::ProcessStatus::EnumProcesses(
+                pids.as_mut_ptr(),
+                (pids.len() * 4) as u32,
+                &mut needed,
+            )
+            .ok()?;
+        }
+        let n = (needed as usize / 4).min(pids.len());
+        Some(pids[..n].iter().any(|&p| p != 0 && is_game(p)))
+    }
+
     pub fn foreground_d4() -> Option<(i32, i32, i32, i32)> {
         unsafe {
             let fg = GetForegroundWindow();
@@ -229,22 +278,7 @@ mod win {
             if pid == 0 {
                 return None;
             }
-            let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-            let mut buf = [0u16; 512];
-            let mut len = buf.len() as u32;
-            let ok = QueryFullProcessImageNameW(
-                proc,
-                PROCESS_NAME_WIN32,
-                PWSTR(buf.as_mut_ptr()),
-                &mut len,
-            )
-            .is_ok();
-            let _ = CloseHandle(proc);
-            if !ok {
-                return None;
-            }
-            let path = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
-            if !path.ends_with(GAME_EXE) {
+            if !is_game(pid) {
                 return None;
             }
             let mut r = RECT::default();

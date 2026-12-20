@@ -19,5 +19,6 @@
     1.6
   ],
   "whole_run": false,
-  "ends_run": false
+  "ends_run": false,
+  "hud": false
 }

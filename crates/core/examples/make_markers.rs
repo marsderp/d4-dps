@@ -75,11 +75,31 @@ fn main() {
                 scales: [0.6, 1.6],
                 whole_run: *whole_run,
                 ends_run: *name == "Dungeon cleared",
+                hud: false,
             },
             out,
         )
         .unwrap();
     }
+    // The hooded statue right of the skill bar: shows whenever the game HUD
+    // does (towns and runs alike), gone on loading screens and fades.
+    let f = load(&shots.join("hud.png"));
+    teach_with(
+        &f.view(),
+        MarkerSpec {
+            name: "HUD".into(),
+            roi: [0.1771, 0.8819, 0.0729, 0.0660],
+            anchor: Anchor::Center,
+            threshold: 0.6,
+            region: [0.25, 0.65, 0.5, 0.35],
+            scales: [0.6, 1.6],
+            whole_run: false,
+            ends_run: false,
+            hud: true,
+        },
+        out,
+    )
+    .unwrap();
     let det = ActivityDetector::load_dir(out).unwrap();
     for shot in [
         "pit.png",
@@ -94,6 +114,10 @@ fn main() {
         "pit_cleared.png",
         "pit_cleared2.png",
         "pit_run150.png",
+        "hud.png",
+        "nohud_fade.png",
+        "nohud_black.png",
+        "nohud_loading.png",
     ] {
         let full = load(&shots.join(shot));
         for (tag, f) in variants(&full) {
@@ -106,8 +130,9 @@ fn main() {
                 .map(|m| format!("{}={:.2}", m.spec.name, m.score(&f.view())))
                 .collect();
             let cleared = det.run_ended(&f.view());
+            let hud = det.hud_visible(&f.view());
             println!(
-                "{shot:16} {tag:10} -> {:?} cleared={cleared} {ms:.0}ms  [{}]",
+                "{shot:16} {tag:10} -> {:?} cleared={cleared} hud={hud:?} {ms:.0}ms  [{}]",
                 found,
                 scores.join(" ")
             );

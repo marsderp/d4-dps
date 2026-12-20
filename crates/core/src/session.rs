@@ -143,12 +143,24 @@ impl SessionRecorder {
 
     /// End the current session now (hotkey or app exit).
     pub fn finish(&mut self) -> Option<SessionRecord> {
-        let c = self.current.take()?;
+        let mut c = self.current.take()?;
+        let hits = std::mem::take(&mut c.hits);
+        self.record(hits, &c)
+    }
+
+    /// The session so far, as `finish` would save it, without ending it
+    /// (crash and shutdown checkpoints).
+    pub fn snapshot(&self) -> Option<SessionRecord> {
+        let c = self.current.as_ref()?;
+        self.record(c.hits.clone(), c)
+    }
+
+    fn record(&self, hits: Vec<Hit>, c: &Current) -> Option<SessionRecord> {
         let duration_s = (c.last_hit - c.t0) / 1000.0;
-        if duration_s < self.min_duration_s || c.hits.is_empty() {
+        if duration_s < self.min_duration_s || hits.is_empty() {
             return None;
         }
-        let mut rec = build_record(c.hits, c.wall_t0_ms, duration_s, self.window_ms);
+        let mut rec = build_record(hits, c.wall_t0_ms, duration_s, self.window_ms);
         rec.summary.overflow_hits = c.overflows;
         Some(rec)
     }

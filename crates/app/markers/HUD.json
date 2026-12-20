@@ -1,0 +1,24 @@
+{
+  "name": "HUD",
+  "roi": [
+    0.1771,
+    0.8819,
+    0.0729,
+    0.066
+  ],
+  "anchor": "center",
+  "threshold": 0.6,
+  "region": [
+    0.25,
+    0.65,
+    0.5,
+    0.35
+  ],
+  "scales": [
+    0.6,
+    1.6
+  ],
+  "whole_run": false,
+  "ends_run": false,
+  "hud": true
+}
