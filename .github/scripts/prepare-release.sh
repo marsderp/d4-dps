@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Collects one GitHub Release's .msi into dist/ for the shared publish step
-# (marsderp/packages, .github/workflows/publish-app.yml). With the signing
+# (the marsderp/packages action). With the signing
 # key it also signs the .msi for the in-app updater, with --app-version so
 # the signature binds the version (requireSignedVersion), and writes
 # dist/latest.json. Without the key there is no feed and the app's updater

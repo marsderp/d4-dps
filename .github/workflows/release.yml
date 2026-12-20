@@ -59,7 +59,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
+      # Saves even when a later step fails, so a failed release does not
+      # leave the next one compiling from scratch (about 13 min cold).
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       # Azure Artifact Signing when its secrets exist (same as nidi);
       # otherwise unsigned.
       - name: Build
