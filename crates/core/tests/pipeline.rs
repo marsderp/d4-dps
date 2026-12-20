@@ -3,7 +3,7 @@ use d4dps_core::{Config, OwnedFrame, Pipeline};
 
 fn single(text: &str, h: usize, rgb: [u8; 3]) -> Vec<String> {
     let mut f = OwnedFrame::new(1920, 1080, 0.0);
-    for px in f.data.chunks_exact_mut(4) {
+    for px in f.data.as_chunks_mut::<4>().0 {
         px[0] = 30;
         px[1] = 28;
         px[2] = 25;

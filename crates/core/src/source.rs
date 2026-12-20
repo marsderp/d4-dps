@@ -81,23 +81,30 @@ impl Video {
                 "-show_entries",
                 "stream=width,height,r_frame_rate,color_space",
                 "-of",
-                "csv=p=0",
+                "default=nw=1",
             ])
             .arg(path)
             .output()
             .context("running ffprobe (is ffmpeg installed and on PATH?)")?;
         let out = String::from_utf8_lossy(&probe.stdout);
-        let parts: Vec<&str> = out.trim().split(',').collect();
-        if parts.len() < 3 {
+        // key=value lines; ffprobe orders them its own way.
+        let get = |k: &str| {
+            out.lines()
+                .find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('=')))
+                .map(|v| v.trim().to_string())
+        };
+        let (Some(ws), Some(hs)) = (get("width"), get("height")) else {
             bail!(
                 "ffprobe could not read {}: {}",
                 path.display(),
                 String::from_utf8_lossy(&probe.stderr)
             );
-        }
-        let (w, h): (u32, u32) = (parts[0].parse()?, parts[1].parse()?);
+        };
+        let (w, h): (u32, u32) = (ws.parse()?, hs.parse()?);
+        let rate = get("r_frame_rate").unwrap_or_default();
+        let space = get("color_space").unwrap_or_default();
         let fps = fps_override.unwrap_or_else(|| {
-            let mut r = parts[2].split('/');
+            let mut r = rate.split('/');
             let n: f64 = r.next().and_then(|s| s.parse().ok()).unwrap_or(60.0);
             let d: f64 = r.next().and_then(|s| s.parse().ok()).unwrap_or(1.0);
             if d > 0.0 { n / d } else { 60.0 }
@@ -106,7 +113,6 @@ impl Video {
         // ffmpeg then decodes it as BT.601, which shifts hues by several
         // degrees (D4's damage yellow moves from ~54 to ~60). HD is BT.709
         // by convention, so use that unless the file says otherwise.
-        let space = parts.get(3).map(|s| s.trim()).unwrap_or("");
         let untagged = space.is_empty() || space == "unknown";
         let mut vf = Vec::new();
         if untagged && h >= 720 {

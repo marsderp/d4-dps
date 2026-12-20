@@ -8,7 +8,7 @@ fn main() {
         .map(|s| s.parse().unwrap())
         .unwrap_or(26);
     let mut f = OwnedFrame::new(1920, 1080, 0.0);
-    for px in f.data.chunks_exact_mut(4) {
+    for px in f.data.as_chunks_mut::<4>().0 {
         px[0] = 30;
         px[1] = 28;
         px[2] = 25;

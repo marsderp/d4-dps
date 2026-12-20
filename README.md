@@ -20,7 +20,7 @@ A DPS meter for Diablo IV that reads only the screen. No memory reading and no i
 
 Nothing assumes a resolution, an aspect ratio or a fixed HUD position.
 
-- **Damage numbers.** They are read inside a screen-relative area. The expected glyph height comes from the screen height times the UI scale setting, with a wide range (10 to 48 px at 1080p). Templates are normalized, so one set covers all sizes.
+- **Damage numbers.** They are read inside a screen-relative area that runs from the top of the screen to just above the skill bar. The expected glyph height comes from the screen height times the UI scale setting, with a wide range (10 to 48 px at 1080p). Templates are normalized, so one set covers all sizes.
 - **Activity detection** (Pit, Tower, Echoing Hatred, training grounds). It searches the right half of the screen (top 60%) for a reference crop of the tracker title or zone name, at 0.6x to 1.6x the taught size. After a hit, it checks that spot first. The search runs on its own thread (about 70 ms per marker at 3440x1440), one marker per second, so it doesn't touch the 60 fps path.
 - **Coverage.** The built-in markers were taken from 3440x1440 screenshots. They were tested on those screenshots and on versions rescaled to 2560x1080 and 1920x1080, cropped to 16:9, with the HUD shrunk and shifted, and with a 16:9 HUD on an ultrawide screen: 45 of 45 correct. If your layout still misses one, use **Settings > Activities > Teach this activity** while the tracker is visible.
 
@@ -49,16 +49,25 @@ The app's UI is plain HTML, CSS and JS in `crates/app/ui`, with no build step.
 
 ## Calibration
 
-The bundled glyph templates (`crates/app/templates`) were cut from 3440x1440 screenshots: 0–9, B, M and k. **K, T and Q are still missing.** Until they are added, numbers with those suffixes are skipped. To add them from a screenshot:
+The bundled glyph templates (`crates/app/templates`) cover 0-9, B, M and k. They were cut from 3440x1440 screenshots, and extra `<char>@<n>.png` variants come from a 1440p Pit recording. **K, T and Q are still missing**, because neither source showed them, so numbers with those suffixes are skipped for now. To add one from a screenshot or a video frame:
 
 ```
-d4dps label-glyphs shot.png --box x,y,w,h --text "1.23T" --out templates
+d4dps label-glyphs shot.png --box x,y,w,h --text "1.23T" --out templates [--variant]
 ```
 
-The critical and vulnerable colors are estimates. A short clip of dummy hits at native resolution would pin them down. To check a clip:
+What the Pit recording showed about colors:
+
+- **Normal hits** are pale yellow, hue about 54-58.
+- **"Vulnerable"** is a label shown above a normal yellow number, not a separate number color.
+- **Crits** were seen once as a saturated orange-yellow number (about RGB 243,179,42), and once as a larger number in normal yellow.
+- **White and grey numbers** (M and k values) show up alongside. They are not counted by default.
+
+When reading a video, ffmpeg decodes untagged HD video as BT.709, because recorders often leave the color space unset. Without that, hues shift by about 5 degrees.
+
+Replay of the 3:15 Pit recording (30 fps) counted 200 yellow hits. On spot-checked frames about 6 of 8 visible yellow numbers were read per frame. Most misses are numbers on a pale background that has the same color. Activity detection found the Pit in every 5 s sample where the tracker was on screen, and no activity in town, in menus or on loading screens. Since menus and loading screens hide the tracker, a run stays one session for 30 s after the tracker was last seen.
 
 ```
-d4dps replay clip.mp4
+d4dps replay clip.mp4 --events events.jsonl
 ```
 
 ## Development

@@ -40,7 +40,7 @@ impl OwnedFrame {
 
     pub fn from_rgba_image(img: &image::RgbaImage, t_ms: f64) -> Self {
         let mut data = img.as_raw().clone();
-        for px in data.chunks_exact_mut(4) {
+        for px in data.as_chunks_mut::<4>().0 {
             px.swap(0, 2); // RGBA -> BGRA
         }
         Self {

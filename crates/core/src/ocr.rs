@@ -162,30 +162,66 @@ fn read_group(
     let gy0 = group.iter().map(|&i| cs[i].y0).min().unwrap();
     let gy1 = group.iter().map(|&i| cs[i].y1).max().unwrap();
     let line_h = (gy1 - gy0 + 1) as f32;
-    // Punctuation: small blobs of the same class between the glyphs, near the baseline.
-    let mut items: Vec<(u32, char, f32)> = Vec::new();
+    // Punctuation: small blobs of the same class in a gap between two
+    // glyphs, near the baseline. Video compression and thin strokes leave
+    // specks too, so a blob must sit fully inside a gap, have a minimum
+    // size, and each gap keeps only its largest blob; at most one '.'.
+    let mut xs: Vec<(u32, u32)> = group.iter().map(|&i| (cs[i].x0, cs[i].x1)).collect();
+    xs.sort_unstable();
+    let min_dot = (line_h * 0.09).max(1.5);
+    let mut cand: Vec<(usize, u32, char, u32)> = Vec::new(); // (gap, x0, ch, area)
     for (k, c) in cs.iter().enumerate() {
         if c.class != class || group.contains(&k) {
             continue;
         }
         let h = c.h() as f32;
-        if h < line_h * 0.35
-            && c.w() as f32 <= line_h * 0.35
+        let w = c.w() as f32;
+        if !(h < line_h * 0.35
+            && w <= line_h * 0.35
+            && w >= min_dot
+            && h >= min_dot
             && c.x0 > gx0
             && c.x1 < gx1
             && (c.y1 as f32 - gy1 as f32).abs() <= line_h * 0.3
-            && c.area >= 2
+            // A dot or comma starts in the lower part of the line.
+            && c.y0 as f32 >= gy0 as f32 + line_h * 0.55
+            && c.area >= 2)
         {
-            // A comma reaches below the baseline and is taller than wide.
-            let below = c.y1 as f32 > gy1 as f32 + line_h * 0.06;
-            let ch = if below && c.h() as f32 > c.w() as f32 * 1.3 {
-                ','
-            } else {
-                '.'
-            };
-            items.push((c.x0, ch, 0.0));
+            continue;
+        }
+        let Some(gap) = xs
+            .windows(2)
+            .position(|p| c.x0 + 1 >= p[0].1 && c.x1 <= p[1].0 + 1)
+        else {
+            continue;
+        };
+        // A comma reaches below the baseline and is taller than wide.
+        let below = c.y1 as f32 > gy1 as f32 + line_h * 0.06;
+        let ch = if below && h > w * 1.3 { ',' } else { '.' };
+        match cand.iter_mut().find(|t| t.0 == gap) {
+            Some(t) if t.3 >= c.area => {}
+            Some(t) => *t = (gap, c.x0, ch, c.area),
+            None => cand.push((gap, c.x0, ch, c.area)),
         }
     }
+    if cand.iter().filter(|t| t.2 == '.').count() > 1 {
+        let keep = cand
+            .iter()
+            .filter(|t| t.2 == '.')
+            .map(|t| t.3)
+            .max()
+            .unwrap_or(0);
+        let mut kept = false;
+        cand.retain(|t| {
+            if t.2 != '.' {
+                return true;
+            }
+            let k = !kept && t.3 == keep;
+            kept |= k;
+            k
+        });
+    }
+    let mut items: Vec<(u32, char, f32)> = cand.iter().map(|t| (t.1, t.2, 0.0)).collect();
     let mut dist_sum = 0f32;
     let mut ok = true;
     for &i in group {

@@ -770,7 +770,6 @@ name = "d4dps-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "crossbeam-channel",
  "image",
  "rayon",
  "serde",

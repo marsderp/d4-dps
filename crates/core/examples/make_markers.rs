@@ -12,6 +12,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (shots, out) = (Path::new(&a[1]), Path::new(&a[2]));
     // (name, screenshot, roi, search, whole_run): screen heights from the right edge.
+    #[allow(clippy::type_complexity)]
     let specs: &[(&str, &str, [f32; 4], [f32; 2], bool)] = &[
         // Tracker title with its icon; the block moves down when a difficulty line shows.
         (

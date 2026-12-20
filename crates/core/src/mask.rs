@@ -113,7 +113,7 @@ pub fn build_mask(frame: &Frame, roi: (u32, u32, u32, u32), lut: &ColorLut, mask
         .enumerate()
         .for_each(|(ry, out)| {
             let row = &data[(y0 + ry) * stride + x0 * 4..(y0 + ry) * stride + (x0 + w) * 4];
-            for (o, px) in out.iter_mut().zip(row.chunks_exact(4)) {
+            for (o, px) in out.iter_mut().zip(row.as_chunks::<4>().0) {
                 *o = lut.classify_bgra(px[0], px[1], px[2]);
             }
         });

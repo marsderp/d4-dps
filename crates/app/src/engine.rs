@@ -14,6 +14,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
+/// How long a run (Pit, Tower, Echoing Hatred) stays one session after its
+/// tracker was last seen. Covers menus, the map and loading screens.
+const RUN_GRACE: Duration = Duration::from_secs(30);
+
 pub enum Cmd {
     EndFight,
     Reset,
@@ -269,6 +273,9 @@ fn run(
         let (mut w, mut h) = (0, 0);
         let act = ActivityWorker::spawn(config_dir.join("activities"));
         let mut activity: Option<String> = None;
+        // Last whole-run activity seen and when: menus, the map and loading
+        // screens hide the tracker for a while without ending the run.
+        let mut run: Option<(String, Instant)> = None;
         let mut activity_votes: std::collections::HashMap<String, u32> = Default::default();
         let mut last_full_req = Instant::now();
         let mut teach: Option<String> = None;
@@ -323,7 +330,6 @@ fn run(
             let mut full_frame_seen = false;
             let mut hold_next: Option<bool> = None;
             let mut taught: Option<Result<String, String>> = None;
-            let prev_activity = activity.clone();
             let got = source.next(&mut |frame: &OwnedFrame, full: bool| {
                 full_frame_seen = full;
                 // Activity detection runs on its own thread (a wide search
@@ -357,15 +363,24 @@ fn run(
                 }
             }
             if let Some(h) = hold_next {
-                // Moving straight from one run to another (Pit -> Tower) ends the first.
-                if recorder.hold
-                    && h
-                    && prev_activity != activity
-                    && let Some(rec) = recorder.finish()
+                let now = Instant::now();
+                if h && let Some(name) = activity.clone() {
+                    // A different run (Pit -> Tower) ends the current one.
+                    if let Some((prev, _)) = &run
+                        && *prev != name
+                        && let Some(rec) = recorder.finish()
+                    {
+                        last_saved =
+                            save(&mut store, rec.clone(), &mut activity_votes).or(last_saved);
+                    }
+                    run = Some((name, now));
+                } else if run
+                    .as_ref()
+                    .is_some_and(|(_, seen)| now.duration_since(*seen) > RUN_GRACE)
                 {
-                    last_saved = save(&mut store, rec.clone(), &mut activity_votes).or(last_saved);
+                    run = None;
                 }
-                recorder.hold = h;
+                recorder.hold = run.is_some();
             }
             if let Some(t) = taught.take() {
                 notice = Some(match t {
