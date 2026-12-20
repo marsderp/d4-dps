@@ -8,6 +8,7 @@ mod overlay;
 mod settings;
 mod store;
 mod tray;
+mod update_cleanup;
 mod updater;
 
 use engine::{Cmd, Engine, LiveState};
@@ -283,6 +284,7 @@ pub fn run() {
                 show_main(&handle);
             }
             updater::spawn_checker(handle.clone());
+            update_cleanup::spawn(handle.clone());
             Ok(())
         })
         .on_window_event(|window, event| {
