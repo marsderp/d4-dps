@@ -1,7 +1,7 @@
 //! In-game overlay: a small transparent window that shows "DPS: #.## M".
 //! It is click-through, never takes focus, is left out of screen capture
 //! (so the meter never reads its own text), and is shown only while
-//! Diablo IV is the foreground window. D4 must run borderless windowed:
+//! Diablo IV is the foreground window (and, by default, a fight is on). D4 must run borderless windowed:
 //! exclusive fullscreen draws over every other window.
 //!
 //! Placement is relative to the game window and scales with its height, so
@@ -15,6 +15,14 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
+static HIDE_IDLE: AtomicBool = AtomicBool::new(true);
+static IN_FIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Called by the engine about 10 times a second. A fight lasts until the
+/// session's idle cutoff (a whole Pit, Tower or Echoing Hatred run).
+pub fn set_in_fight(v: bool) {
+    IN_FIGHT.store(v, Ordering::Relaxed);
+}
 static POSITION: Mutex<String> = Mutex::new(String::new());
 
 pub fn setup(app: &AppHandle, s: &Settings) {
@@ -35,6 +43,7 @@ pub fn setup(app: &AppHandle, s: &Settings) {
 
 pub fn apply_settings(app: &AppHandle, s: &Settings) {
     ENABLED.store(s.overlay_enabled, Ordering::Relaxed);
+    HIDE_IDLE.store(s.overlay_hide_idle, Ordering::Relaxed);
     if let Ok(mut p) = POSITION.lock() {
         *p = s.overlay_position.clone();
     }
@@ -95,11 +104,9 @@ fn watch(app: AppHandle) {
         let Some(w) = app.get_webview_window("overlay") else {
             continue;
         };
-        let game = if ENABLED.load(Ordering::Relaxed) {
-            game_window_rect()
-        } else {
-            None
-        };
+        let wanted = ENABLED.load(Ordering::Relaxed)
+            && (!HIDE_IDLE.load(Ordering::Relaxed) || IN_FIGHT.load(Ordering::Relaxed));
+        let game = if wanted { game_window_rect() } else { None };
         match game {
             Some(rect) => {
                 let pos = POSITION.lock().map(|p| p.clone()).unwrap_or_default();

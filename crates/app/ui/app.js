@@ -294,6 +294,7 @@ const SETTINGS = [
   ["Overlay", [
     ["overlayEnabled", "Show in-game overlay", "Shown only while Diablo IV is focused. Needs borderless windowed mode.", "bool"],
     ["overlayPosition", "Position", "Top left keeps it clear of the minimap.", "select", { options: [["top-left", "Top left"], ["top-center", "Top center"], ["top-right", "Top right"], ["bottom-left", "Bottom left"], ["bottom-right", "Bottom right"]] }],
+    ["overlayHideIdle", "Hide when not fighting", "Shows on the first hit and hides when the fight ends.", "bool"],
     ["overlayOpacity", "Background opacity", "", "range", { min: 0, max: 1, step: 0.02 }],
   ]],
   ["Hotkeys", [

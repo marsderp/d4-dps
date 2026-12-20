@@ -444,6 +444,7 @@ fn run(
                 last_emit = Instant::now();
                 let r = pipe.report(now_ms);
                 let in_fight = recorder.active();
+                crate::overlay::set_in_fight(in_fight);
                 if !in_fight && fight_start.is_some() && r.fight_hits == 0 {
                     fight_start = None;
                 }

@@ -15,6 +15,8 @@ pub struct Settings {
     /// top-right, top-left, top-center, bottom-right, bottom-left
     pub overlay_position: String,
     pub overlay_opacity: f32,
+    /// Show the overlay only while a fight is going on.
+    pub overlay_hide_idle: bool,
     pub hotkey_toggle: String,
     pub hotkey_end_fight: String,
     pub open_on_startup: bool,
@@ -44,7 +46,8 @@ impl Default for Settings {
             min_session_s: 3.0,
             overlay_enabled: true,
             overlay_position: "top-left".into(),
-            overlay_opacity: 0.72,
+            overlay_opacity: 0.88,
+            overlay_hide_idle: true,
             hotkey_toggle: "F9".into(),
             hotkey_end_fight: "F10".into(),
             open_on_startup: false,
