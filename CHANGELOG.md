@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/marsderp/d4-dps/compare/v0.4.0...v0.4.1) (2026-12-20)
+
+
+### Bug fixes
+
+* **updater:** add the update signing key so the app can update itself ([302bb35](https://github.com/marsderp/d4-dps/commit/302bb35c0cdb4d7eebff7633a40637d57ca818f9))
+
 ## [0.4.0](https://github.com/marsderp/d4-dps/compare/v0.3.0...v0.4.0) (2026-12-20)
 
 
