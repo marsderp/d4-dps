@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.4.0](https://github.com/marsderp/d4-dps/compare/v0.3.0...v0.4.0) (2026-12-20)
+
+
+### Features
+
+* **activity:** end Pit and Tower sessions on "Dungeon cleared", abort after 5 s ([243b823](https://github.com/marsderp/d4-dps/commit/243b823d14f0a1741bf67352452bf2e6250bb1f5))
+* **capture:** follow the screen Diablo IV is on, with a visual screen picker ([cca06e1](https://github.com/marsderp/d4-dps/commit/cca06e1970e7db6c5592ccf689073d05970118d2))
+* **sessions:** compare inside the Sessions view; tick a second session to compare ([26ba93e](https://github.com/marsderp/d4-dps/commit/26ba93ebdcaf59e9ee4338d964ba9271d39fcf33))
+* **settings:** count white numbers by default ([d50aa07](https://github.com/marsderp/d4-dps/commit/d50aa07d2a182ba5f092eaace30a8c68045ec077))
+
+
+### Bug fixes
+
+* **sessions:** load session details again ([d75494f](https://github.com/marsderp/d4-dps/commit/d75494f634cf2afdc1f5a5f24df36ca387a43172))
+
 ## [0.3.0](https://github.com/marsderp/d4-dps/compare/v0.2.0...v0.3.0) (2026-12-20)
 
 
