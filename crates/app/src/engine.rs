@@ -365,6 +365,7 @@ fn run(
         let mut run: Option<Run> = None;
         let mut last_checkpoint = Instant::now();
         let mut was_active = false;
+        let replaying = std::env::var_os("D4DPS_REPLAY").is_some();
         let mut checkpointed = false;
         let mut last_game_check = Instant::now();
         // The run whose "Dungeon cleared" was already handled, so the session
@@ -482,7 +483,17 @@ fn run(
             let mut cleared_now = false;
             let mut hud_now: Option<bool> = None;
             let mut taught: Option<Result<String, String>> = None;
+            // Read the screen only while Diablo IV is in front: anything else
+            // (a browser, a video, the desktop after the game closed) can
+            // show text that looks like damage numbers.
+            let game_front = replaying || crate::overlay::game_in_front();
             let got = source.next(&mut |frame: &OwnedFrame, full: bool| {
+                w = frame.width;
+                h = frame.height;
+                now_ms = frame.t_ms;
+                if !game_front {
+                    return;
+                }
                 full_frame_seen = full;
                 // Activity detection runs on its own thread (a wide search
                 // takes tens of ms); hand it a copy of the full frame.
@@ -496,13 +507,12 @@ fn run(
                         teach = None;
                     }
                 }
-                w = frame.width;
-                h = frame.height;
-                now_ms = frame.t_ms;
                 let t0 = Instant::now();
                 pipe.process(&frame.view());
                 frame_ms_avg = frame_ms_avg * 0.95 + t0.elapsed().as_secs_f64() * 1000.0 * 0.05;
                 events = pipe.events.clone();
+                // A "0" read is never a hit.
+                events.retain(|e| e.correction || e.delta > 0);
                 new_overflows = pipe.overflows_seen - seen_overflows;
                 seen_overflows = pipe.overflows_seen;
             });
@@ -659,6 +669,8 @@ fn run(
                     capturing: true,
                     status: if in_fight {
                         "In combat".into()
+                    } else if !game_front {
+                        "Waiting for Diablo IV".into()
                     } else {
                         "Waiting for damage".into()
                     },

@@ -96,6 +96,13 @@ pub fn place(pos: &str, game: (i32, i32, i32, i32), size: (i32, i32)) -> (i32, i
     (x, y)
 }
 
+/// Diablo IV is the foreground window (updated 4 times a second).
+static GAME_FRONT: AtomicBool = AtomicBool::new(false);
+
+pub fn game_in_front() -> bool {
+    GAME_FRONT.load(Ordering::Relaxed)
+}
+
 /// Center of the Diablo IV window, last time it was in the foreground.
 static GAME_CENTER: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 
@@ -114,6 +121,7 @@ fn watch(app: AppHandle) {
         let wanted = ENABLED.load(Ordering::Relaxed)
             && (!HIDE_IDLE.load(Ordering::Relaxed) || IN_FIGHT.load(Ordering::Relaxed));
         let fg = game_window_rect();
+        GAME_FRONT.store(fg.is_some(), Ordering::Relaxed);
         if let Some((x, y, gw, gh)) = fg
             && let Ok(mut c) = GAME_CENTER.lock()
         {
