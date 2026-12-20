@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "d4dps"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "d4dps-app"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "d4dps-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "image",

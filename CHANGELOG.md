@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/marsderp/d4-dps/compare/v0.6.0...v0.6.1) (2026-12-20)
+
+
+### Bug fixes
+
+* **capture:** read damage only while Diablo IV is the active window ([accc106](https://github.com/marsderp/d4-dps/commit/accc10642b17e2ab9f3d613797d4ed138bee097d))
+
 ## [0.6.0](https://github.com/marsderp/d4-dps/compare/v0.5.1...v0.6.0) (2026-12-20)
 
 
