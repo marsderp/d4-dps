@@ -4,7 +4,7 @@ A DPS meter for Diablo IV that reads only the screen. No memory reading and no i
 
 - **Live view.** Rolling DPS, fight total, hits, biggest hit, peak DPS, and recent hits colored by type (normal, critical, vulnerable).
 - **In-game overlay.** Shows `DPS: #.## M/B/T/Q` at the top left by default, because the minimap is top right. It is click-through, left out of screen capture, and shown only while Diablo IV is focused.
-- **Sessions.** A fight ends after 10 s without hits. A whole Pit, Tower or Echoing Hatred run stays one session, and the 10 s cutoff applies only once you leave it. Sessions are stored locally in SQLite.
+- **Sessions.** A fight ends after 10 s without hits. A whole Pit, Tower, Nightmare Dungeon, Echoing Hatred or Helltide visit stays one session with no idle cutoff. It ends on "Dungeon cleared", when you are back in town (HUD showing, tracker gone after a loading screen) for 5 s, 20 s after leaving a Helltide, or when Diablo IV closes. Sessions are stored locally in SQLite.
 - **Compare.** Pick two sessions and compare DPS over time or total damage, aligned at the first hit, either as absolute values or as B as a % of A.
 - **Records.** Highest hit, peak DPS, best average and most damage, plus the top 10 hits and lifetime totals.
 - **Tray and hotkeys.** F9 shows or hides the window and F10 ends a fight; both are configurable. The app can open on startup, minimize to the tray, and exit from the tray.
@@ -22,7 +22,7 @@ A DPS meter for Diablo IV that reads only the screen. No memory reading and no i
 Nothing assumes a resolution, an aspect ratio or a fixed HUD position.
 
 - **Damage numbers.** They are read inside a screen-relative area that runs from the top of the screen to just above the skill bar. The expected glyph height comes from the screen height times the UI scale setting, with a wide range (10 to 48 px at 1080p). Templates are normalized, so one set covers all sizes.
-- **Activity detection** (Pit, Tower, Echoing Hatred, training grounds). It searches the right half of the screen (top 60%) for a reference crop of the tracker title or zone name, at 0.6x to 1.6x the taught size. After a hit, it checks that spot first. The search runs on its own thread (about 70 ms per marker at 3440x1440), one marker per second, so it doesn't touch the 60 fps path.
+- **Activity detection** (Pit, Tower, Nightmare Dungeon, Echoing Hatred, Helltide, training grounds). It searches the right half of the screen (top 60%) for a reference crop of the tracker title or zone name, at 0.6x to 1.6x the taught size. After a hit, it checks that spot first. The search runs on its own thread (about 70 ms per marker at 3440x1440), one marker per second, so it doesn't touch the 60 fps path.
 - **Coverage.** The built-in markers were taken from 3440x1440 screenshots. They were tested on those screenshots and on versions rescaled to 2560x1080 and 1920x1080, cropped to 16:9, with the HUD shrunk and shifted, and with a 16:9 HUD on an ultrawide screen: 45 of 45 correct. If your layout still misses one, use **Settings > Activities > Teach this activity** while the tracker is visible.
 
 ## Layout

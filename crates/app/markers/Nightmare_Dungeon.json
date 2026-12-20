@@ -1,0 +1,24 @@
+{
+  "name": "Nightmare Dungeon",
+  "roi": [
+    0.0139,
+    0.3715,
+    0.1875,
+    0.0195
+  ],
+  "anchor": "right",
+  "threshold": 0.6,
+  "region": [
+    0.5,
+    0.0,
+    0.5,
+    0.6
+  ],
+  "scales": [
+    0.6,
+    1.6
+  ],
+  "whole_run": true,
+  "ends_run": false,
+  "hud": false
+}

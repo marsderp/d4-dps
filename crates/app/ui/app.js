@@ -328,7 +328,7 @@ const SETTINGS = [
     ["countWhite", "Count white numbers", "White numbers can be your biggest hits. Turn off if numbers that aren't yours get counted.", "bool"],
   ]],
   ["Sessions", [
-    ["sessionIdleS", "End fight after", "Seconds without hits before a fight ends. Pit, Tower and Echoing Hatred runs stay one session until you leave.", "sec", { min: 2, max: 120 }],
+    ["sessionIdleS", "End fight after", "Seconds without hits before a fight ends. Pit, Tower, Nightmare Dungeon, Echoing Hatred and Helltide stay one session until cleared or left.", "sec", { min: 2, max: 120 }],
     ["rollingWindowS", "Rolling DPS window", "Seconds of damage averaged for the live DPS number.", "sec", { min: 1, max: 30 }],
     ["minSessionS", "Shortest saved fight", "Fights shorter than this are not saved.", "sec", { min: 0, max: 60 }],
   ]],
@@ -458,7 +458,7 @@ function drawSettings(root) {
   const act = el("div", { class: "panel" }, el("h2", {}, "Activities"),
     el("div", { class: "srow", style: "grid-template-columns:1fr 240px 64px" },
       el("div", {}, el("div", { class: "lbl" }, "Teach this activity"),
-        el("div", { class: "help" }, "Pit, Tower, Echoing Hatred and the training grounds are built in and are found at any resolution. If one is missed, open it in game with the tracker visible and teach it here."), teachMsg),
+        el("div", { class: "help" }, "Pit, Tower, Nightmare Dungeons, Echoing Hatred, Helltide and the training grounds are built in and are found at any resolution. If one is missed, open it in game with the tracker visible and teach it here."), teachMsg),
       teachName, teachBtn));
   // Updates
   const upMsg = el("div", { class: "help", role: "status" });

@@ -45,6 +45,25 @@ fn main() {
             [0.029, 0.09],
             true,
         ),
+        // "Nightmare Dungeon" line with its icon under the dungeon's name
+        // (the name changes per dungeon, this line does not).
+        (
+            "Nightmare Dungeon",
+            "nmd2.png",
+            [0.0139, 0.3715, 0.1875, 0.0195],
+            [0.029, 0.09],
+            true,
+        ),
+        // "Helltide:" and the hourglass left of the minimap (the timer after
+        // it changes, so it is left out). No end marker: the session ends
+        // when this is gone.
+        (
+            "Helltide",
+            "helltide.png",
+            [0.3681, 0.04375, 0.075, 0.0167],
+            [0.029, 0.09],
+            true,
+        ),
         // Zone name, top right (fixed text, fixed spot).
         (
             "Training Grounds",
@@ -68,6 +87,8 @@ fn main() {
                     "Pit" => 0.66,
                     "Tower" => 0.66,
                     "Echoing Hatred" => 0.58,
+                    "Nightmare Dungeon" => 0.6,
+                    "Helltide" => 0.66,
                     "Dungeon cleared" => 0.66,
                     _ => 0.68,
                 },
@@ -118,6 +139,9 @@ fn main() {
         "nohud_fade.png",
         "nohud_black.png",
         "nohud_loading.png",
+        "nmd2.png",
+        "nmd2_cleared.png",
+        "helltide.png",
     ] {
         let full = load(&shots.join(shot));
         for (tag, f) in variants(&full) {

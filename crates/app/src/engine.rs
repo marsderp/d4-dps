@@ -14,12 +14,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
-/// A run (Pit, Tower, Echoing Hatred) is one session from its tracker's
+/// A run (Pit, Tower, Nightmare Dungeon, Echoing Hatred, Helltide) is one session from its tracker's
 /// first sighting until "Dungeon cleared" or an abort. Loading screens and
 /// fades between floors hide the whole HUD, tracker included, so they do
 /// not count. Aborted means: after such a screen the HUD is back without the
 /// tracker (you are in town) for this long.
 const RUN_GRACE: Duration = Duration::from_secs(5);
+/// Open-world activities with no loading screen to leave through (Helltide):
+/// gone this long with the HUD up means you left the zone or it ended.
+const ROAM_GRACE: Duration = Duration::from_secs(20);
 /// Tracker missing this long with no loading screen (a panel left open, a
 /// missed detection): the run is over anyway.
 const RUN_MAX_GAP: Duration = Duration::from_secs(120);
@@ -52,7 +55,16 @@ impl Run {
 
     /// Tracker not found at `now`; `hud` is whether the game HUD shows
     /// (`None`: no HUD marker, treated as a loading screen seen and HUD up).
+    /// Helltide is entered and left by walking, not through a loading screen.
+    fn roaming(&self) -> bool {
+        self.name == "Helltide"
+    }
+
     fn missing(&mut self, hud: Option<bool>, now: Instant) {
+        if self.roaming() && hud != Some(false) {
+            self.hud_back.get_or_insert(now);
+            return;
+        }
         match hud {
             Some(false) => {
                 self.left_hud = true;
@@ -70,8 +82,12 @@ impl Run {
     }
 
     fn aborted(&self, now: Instant) -> bool {
-        self.hud_back
-            .is_some_and(|t| now.duration_since(t) > RUN_GRACE)
+        let grace = if self.roaming() {
+            ROAM_GRACE
+        } else {
+            RUN_GRACE
+        };
+        self.hud_back.is_some_and(|t| now.duration_since(t) > grace)
             || now.duration_since(self.seen) > RUN_MAX_GAP
     }
 }
@@ -699,7 +715,12 @@ fn run(
                         .collect(),
                     spark: spark.iter().copied().collect(),
                     last_saved_id: last_saved,
-                    activity: activity.clone(),
+                    // The run's name while one is held, so the label does not
+                    // flicker when the tracker is briefly hidden.
+                    activity: run
+                        .as_ref()
+                        .map(|r| r.name.clone())
+                        .or_else(|| activity.clone()),
                     notice: notice.take(),
                 };
                 if let Ok(mut l) = live.lock() {
