@@ -134,6 +134,26 @@ impl SessionRecorder {
         finished
     }
 
+    /// Take back hits at or after `t_ms` (pipeline clock): they were read
+    /// from a UI panel (inventory gold), not combat. Drops the session if
+    /// nothing is left. Returns how many hits were removed.
+    pub fn drop_since(&mut self, t_ms: f64) -> usize {
+        let Some(c) = &mut self.current else {
+            return 0;
+        };
+        let rel = t_ms - c.t0;
+        let before = c.hits.len();
+        c.hits.retain(|h| h.t_ms < rel);
+        let n = before - c.hits.len();
+        if c.hits.is_empty() {
+            self.current = None;
+        } else if n > 0 {
+            c.total = c.hits.iter().map(|h| h.value as i128).sum();
+            c.last_hit = c.t0 + c.hits.iter().map(|h| h.t_ms).fold(0.0, f64::max);
+        }
+        n
+    }
+
     /// Count an overflow display against the current session, if any.
     pub fn note_overflow(&mut self, n: u64) {
         if let Some(c) = &mut self.current {
@@ -268,6 +288,20 @@ mod tests {
         assert!((s.duration_s - 5.0).abs() < 1e-9);
         assert!((s.avg_dps - 2.2e12).abs() < 1.0);
         assert_eq!(done[0].timeline.last().unwrap().cumulative, s.total);
+        assert!(!r.active());
+    }
+
+    #[test]
+    fn drop_since_takes_back_panel_hits() {
+        let mut r = SessionRecorder::new(10.0, 0.0, 5.0);
+        r.push(&[ev(1000.0, 5), ev(2000.0, 7)], 2000.0, 0);
+        r.push(&[ev(3000.0, 98_000)], 3000.0, 0);
+        assert_eq!(r.drop_since(2500.0), 1);
+        let rec = r.finish().unwrap();
+        assert_eq!(rec.summary.total, 12);
+        // A fight made only of panel reads is dropped entirely.
+        r.push(&[ev(9000.0, 98_000)], 9000.0, 0);
+        assert_eq!(r.drop_since(8000.0), 1);
         assert!(!r.active());
     }
 

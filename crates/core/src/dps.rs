@@ -73,6 +73,29 @@ impl DpsMeter {
         self.window_sum += e.delta;
     }
 
+    /// Take back hits from `t_ms` on (read from a UI panel, not combat).
+    /// Only hits still inside the rolling window can be found; older ones
+    /// stay. Ends the fight if nothing is left.
+    pub fn drop_since(&mut self, t_ms: f64) {
+        let mut kept = VecDeque::with_capacity(self.window.len());
+        for (t, d) in self.window.drain(..) {
+            if t >= t_ms {
+                self.window_sum -= d;
+                self.fight_total -= d;
+                self.session_total -= d;
+                if d > 0 {
+                    self.fight_hits = self.fight_hits.saturating_sub(1);
+                }
+            } else {
+                kept.push_back((t, d));
+            }
+        }
+        self.window = kept;
+        if self.fight_hits == 0 {
+            self.reset_fight();
+        }
+    }
+
     pub fn report(&mut self, now_ms: f64) -> DpsReport {
         while let Some(&(t, d)) = self.window.front() {
             if now_ms - t > self.window_ms {

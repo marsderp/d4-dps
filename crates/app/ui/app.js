@@ -101,7 +101,55 @@ $("hide").addEventListener("click", () => T.window.getCurrentWindow().hide());
 
 // ---------- live ----------
 let settings = null, defaults = null, lastSaved = null;
+// "Current": the fight in progress, or else the most recent saved session.
+let last = null, lastDrawn = null;
+async function refreshLast() {
+  try {
+    const [rows] = await invoke("list_sessions", { limit: 1 });
+    last = rows.length ? await invoke("get_session", { id: rows[0].id }) : null;
+  } catch { last = null; }
+  lastDrawn = null;
+}
+function renderLast(l) {
+  const s = last.session;
+  $("hero-k").textContent = `Last run · ${s.label || "Other"} · ${when(s.startedAtMs)}`;
+  $("dps").textContent = fmt(s.avgDps);
+  $("avg-k").textContent = "Average DPS over";
+  $("avg").textContent = clock(s.durationS);
+  $("idle-note").hidden = true;
+  $("open-last").hidden = false;
+  $("total-k").textContent = "Total";
+  $("total").textContent = big(s.total);
+  $("total").title = s.total;
+  $("secs").textContent = clock(s.durationS);
+  $("hits").textContent = s.hits;
+  $("rate").textContent = `${s.durationS > 0 ? (s.hits / s.durationS).toFixed(1) : 0} per s`;
+  $("biggest").textContent = big(s.biggestHit);
+  $("record").textContent = l.recordHit > 0 ? `Record: ${fmt(l.recordHit)}` : "Record: none";
+  $("peak").textContent = fmt(s.peakDps);
+  $("peak-s").textContent = "this run";
+  if (lastDrawn !== s.id) {
+    lastDrawn = s.id;
+    $("chart-k").textContent = "DPS over the run";
+    chart($("spark"), 570, 190, [{ points: last.timeline.map((p) => [p.tS, p.dps]), color: "#F2A33A" }]);
+  }
+}
+$("open-last").addEventListener("click", () => { if (last) openSession(last.session.id); });
+function openSession(id) { selected = id; cmpB = null; show("sessions"); }
 function renderLive(l) {
+  if (!l.inFight && last) renderLast(l);
+  else renderNow(l);
+  renderCommon(l);
+}
+function renderNow(l) {
+  $("hero-k").textContent = `DPS · rolling ${settings ? settings.rollingWindowS : 5} s`;
+  $("avg-k").textContent = "Fight average";
+  $("idle-note").hidden = false;
+  $("open-last").hidden = true;
+  $("total-k").textContent = "Fight total";
+  $("peak-s").textContent = "this fight";
+  $("chart-k").textContent = "Rolling DPS";
+  lastDrawn = null;
   $("dps").textContent = fmt(l.rollingDps);
   $("avg").textContent = fmt(l.fightAvgDps);
   $("total").textContent = l.fightTotal ? big(l.fightTotal) : fmt(l.fightTotalF);
@@ -112,6 +160,10 @@ function renderLive(l) {
   $("biggest").textContent = fmt(l.biggestHit);
   $("record").textContent = l.recordHit > 0 ? `Record: ${fmt(l.recordHit)}` : "Record: none";
   $("peak").textContent = fmt(l.peakDps);
+  chart($("spark"), 570, 190, [{ points: l.spark.map((y, i) => [i, y]), color: "#F2A33A" }],
+    { xMax: 59, fmtX: (x) => (x >= 59 ? "now" : `-${Math.round(59 - x)}s`) });
+}
+function renderCommon(l) {
   $("cap-dot").className = "dot " + (l.capturing ? "on" : "off");
   $("cap-text").textContent = l.capturing ? "Capturing" : (l.status || "Not capturing");
   const a = $("activity");
@@ -125,12 +177,11 @@ function renderLive(l) {
       el("span", { class: `num c${h.class}`, style: "font-size:15px;font-weight:600" }, h.text),
       el("span", { class: "muted", style: "font-size:12px" }, `${CLASS[h.class] ? CLASS[h.class] + " · " : ""}${h.agoS.toFixed(1)}s ago`)))
     : [el("div", { class: "muted", style: "padding:8px 0" }, "No hits yet")]));
-  chart($("spark"), 570, 190, [{ points: l.spark.map((y, i) => [i, y]), color: "#F2A33A" }],
-    { xMax: 59, fmtX: (x) => (x >= 59 ? "now" : `-${Math.round(59 - x)}s`) });
   if (l.notice) flash(l.notice);
   if (l.lastSavedId && l.lastSavedId !== lastSaved) {
     if (lastSaved !== null) flash("Fight saved");
     lastSaved = l.lastSavedId;
+    refreshLast();
     if (view === "sessions") loadSessions();
   }
 }
@@ -143,7 +194,9 @@ function flash(msg) {
 $("end").addEventListener("click", () => invoke("end_fight"));
 $("reset").addEventListener("click", () => invoke("reset_fight"));
 T.event.listen("live", (e) => renderLive(e.payload));
-invoke("get_live").then(renderLive);
+refreshLast().then(() => invoke("get_live")).then(renderLive);
+// The toggle hotkey pressed while the overlay shows a run's summary.
+T.event.listen("open-session", (e) => openSession(e.payload));
 
 // ---------- sessions (and compare) ----------
 // Click a session to see it; "Compare" on another shows A (open) vs B in
@@ -176,6 +229,7 @@ async function loadSessions() {
     if (checked.has(selected)) selected = null;
     if (checked.has(cmpB)) cmpB = null;
     checked.clear();
+    refreshLast();
     loadSessions();
   });
   list.replaceChildren(
@@ -224,7 +278,7 @@ async function loadDetail(id) {
   const del = el("button", { class: "btn small danger" }, "Delete");
   del.addEventListener("click", async () => {
     if (!armed) { armed = true; del.textContent = "Click again to delete"; setTimeout(() => { armed = false; del.textContent = "Delete"; }, 3000); return; }
-    await invoke("delete_session", { id }); selected = null; loadSessions();
+    await invoke("delete_session", { id }); selected = null; refreshLast(); loadSessions();
   });
   const chartSvg = svg("svg", { width: "100%", height: 240, viewBox: "0 0 640 240", preserveAspectRatio: "none", role: "img", "aria-label": "Session chart" });
   chart(chartSvg, 640, 240, [{ points: d.timeline.map((p) => [p.tS, p[detailMetric]]), color: "#F2A33A" }]);
@@ -303,7 +357,7 @@ async function loadCompare(idA, idB) {
 async function loadRecords() {
   const r = await invoke("get_records");
   const card = (k, row, val) => row
-    ? el("div", { class: "stat", style: "cursor:pointer", onclick: () => { selected = row.id; show("sessions"); } }, el("div", { class: "k" }, k), el("div", { class: "v" }, val(row)), el("div", { class: "s" }, `${row.label || "Other"} · ${when(row.startedAtMs)}`))
+    ? el("div", { class: "stat", style: "cursor:pointer", title: "Open this session", onclick: () => openSession(row.id) }, el("div", { class: "k" }, k), el("div", { class: "v" }, val(row)), el("div", { class: "s" }, `${row.label || "Other"} · ${when(row.startedAtMs)}`))
     : stat(k, "–", "no sessions yet");
   $("rec-cards").replaceChildren(
     card("Highest hit", r.highestHit, (s) => bigEl(s.biggestHit)),
@@ -311,7 +365,7 @@ async function loadRecords() {
     card("Best average DPS", r.bestAvgDps, (s) => fmt(s.avgDps)),
     card("Most damage", r.mostDamage, (s) => bigEl(s.total)));
   $("rec-top").replaceChildren(el("tr", {}, el("th", {}, "#"), el("th", {}, "Hit"), el("th", {}, "Session"), el("th", {}, "When")),
-    ...r.topHits.map((h, i) => el("tr", {}, el("td", {}, i + 1), el("td", { class: "num" }, bigEl(h.value)), el("td", {}, h.label || "Other"), el("td", { class: "muted" }, when(h.startedAtMs)))));
+    ...r.topHits.map((h, i) => el("tr", { style: "cursor:pointer", title: "Open this session", onclick: () => openSession(h.sessionId) }, el("td", {}, i + 1), el("td", { class: "num" }, bigEl(h.value)), el("td", {}, h.label || "Other"), el("td", { class: "muted" }, when(h.startedAtMs)))));
   $("rec-life").replaceChildren(
     ...[["Sessions", r.sessions], ["Time in combat", clock(r.combatS)], ["Total damage", bigEl(r.totalDamage)], ["Hits", r.hits]]
       .map(([k, v]) => el("tr", {}, el("td", {}, k), el("td", { class: "num" }, v))));
@@ -336,6 +390,7 @@ const SETTINGS = [
     ["overlayEnabled", "Show in-game overlay", "Shown only while Diablo IV is focused. Needs borderless windowed mode.", "bool"],
     ["overlayPosition", "Position", "Top left keeps it clear of the minimap.", "select", { options: [["top-left", "Top left"], ["top-center", "Top center"], ["top-right", "Top right"], ["bottom-left", "Bottom left"], ["bottom-right", "Bottom right"]] }],
     ["overlayHideIdle", "Hide when not fighting", "Shows on the first hit and hides when the fight ends.", "bool"],
+    ["overlayKeepSummary", "Keep last run summary", "After a fight, show its average DPS and a DPS sparkline until the next fight. Press the show-window hotkey to review it.", "bool"],
     ["overlayOpacity", "Background opacity", "", "range", { min: 0, max: 1, step: 0.02 }],
   ]],
   ["Hotkeys", [
@@ -348,6 +403,9 @@ const SETTINGS = [
     ["closeToTray", "Close button hides to tray", "Exit from the tray menu.", "bool"],
     ["minimizeToTray", "Minimize to tray", "", "bool"],
     ["checkUpdates", "Check for updates automatically", "Hourly.", "bool"],
+  ]],
+  ["Troubleshooting", [
+    ["hitSnapshots", "Save hit snapshots", "Saves the screen crop and value of each counted hit to the hit_snapshots folder next to sessions.db (up to 400 per app start). Use it to find what caused a wrong hit, then turn it off.", "bool"],
   ]],
 ];
 const LABEL = Object.fromEntries(SETTINGS.flatMap(([, rows]) => rows.map((r) => [r[0], r])));
@@ -548,7 +606,6 @@ T.event.listen("settings-changed", (e) => { settings = e.payload; applySettingsT
 
 function applySettingsText() {
   $("hide-key").textContent = settings.hotkeyToggle || "no hotkey";
-  $("win-s").textContent = settings.rollingWindowS;
   $("idle-note").textContent = `Ends after ${settings.sessionIdleS} s without hits`;
 }
 

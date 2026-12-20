@@ -14,13 +14,21 @@
   .idle .dps b { color: #a3a7b0; }
   .act { font-size: 12px; font-weight: 600; color: #f2a33a; letter-spacing: .02em; }
   .act:empty { display: none; }
+  .spark { display: block; width: 220px; height: 30px; margin: 2px 0; }
+  .spark[hidden], .hint[hidden], .lbl[hidden] { display: none; }
+  .lbl { font-size: 11px; color: #a3a7b0; text-transform: uppercase; letter-spacing: .06em; }
+  .hint { font-size: 11px; color: #a3a7b0; }
+  .hint kbd { font: inherit; color: #eceae6; border: 1px solid rgba(255,255,255,.25); border-radius: 4px; padding: 0 4px; }
 </style>
 </head>
 <body>
 <div class="box idle" id="box">
+  <div class="lbl" id="lbl" hidden>Last run · average</div>
   <div class="dps">DPS: <b id="v">0.00</b></div>
   <div class="act" id="act"></div>
+  <svg class="spark" id="spark" viewBox="0 0 220 30" preserveAspectRatio="none" hidden><path id="line" fill="none" stroke="#f2a33a" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>
   <div class="sub" id="sub">waiting for hits</div>
+  <div class="hint" id="hint" hidden>Press <kbd id="key">F9</kbd> to review</div>
 </div>
 <script>
   const T = window.__TAURI__;
@@ -33,18 +41,65 @@
     return x.toFixed(2) + (SUF[i] ? " " + SUF[i] : "");
   }
   function secs(s) { const m = Math.floor(s / 60); return m + ":" + String(Math.floor(s % 60)).padStart(2, "0"); }
+  // After a fight, the overlay keeps the last run's summary (average DPS,
+  // activity, duration, DPS sparkline) until the next fight starts.
+  let keep = true, hotkey = "F9", run = null, runId = null;
+  async function loadRun(id) {
+    runId = id;
+    try {
+      const d = await T.core.invoke("get_session", { id });
+      if (runId === id) run = d;
+    } catch { run = null; }
+  }
+  function sparkPath(pts) {
+    if (pts.length < 2) return "";
+    const max = Math.max(...pts) || 1, n = pts.length - 1;
+    return pts.map((y, i) => `${i ? "L" : "M"}${(i / n * 220).toFixed(1)},${(29 - y / max * 27).toFixed(1)}`).join(" ");
+  }
+  // At most 110 points: the average of each bucket.
+  function downsample(v, n = 110) {
+    if (v.length <= n) return v;
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const a = Math.floor(i * v.length / n), b = Math.max(a + 1, Math.floor((i + 1) * v.length / n));
+      let s = 0; for (let j = a; j < b; j++) s += v[j];
+      out.push(s / (b - a));
+    }
+    return out;
+  }
+  const $ = (id) => document.getElementById(id);
   function render(l) {
-    document.getElementById("v").textContent = fmt(l.rollingDps);
-    document.getElementById("box").classList.toggle("idle", !l.inFight);
+    if (l.lastSavedId && l.lastSavedId !== runId) loadRun(l.lastSavedId);
+    const summary = !l.inFight && keep && run && run.session.id === l.lastSavedId;
+    $("box").classList.toggle("idle", !l.inFight);
+    $("lbl").hidden = !summary;
+    $("hint").hidden = !summary || !hotkey;
+    $("spark").toggleAttribute("hidden", !summary); // SVG has no .hidden property
+    if (summary) {
+      const s = run.session;
+      $("v").textContent = fmt(s.avgDps);
+      $("act").textContent = s.label && s.label !== "Other" ? s.label : "";
+      $("sub").textContent = `${fmt(s.totalF)} total · ${secs(s.durationS)} · peak ${fmt(s.peakDps)}`;
+      $("line").setAttribute("d", sparkPath(downsample(run.timeline.map((p) => p.dps))));
+      return;
+    }
+    $("v").textContent = fmt(l.rollingDps);
     // Current activity on its own line (Pit, Tower, Nightmare Dungeon...).
-    document.getElementById("act").textContent = l.activity || "";
-    document.getElementById("sub").textContent = l.inFight
+    $("act").textContent = l.activity || "";
+    $("sub").textContent = l.inFight
       ? `${fmt(l.fightTotalF)} total · ${secs(l.fightSecs)}`
       : "waiting for hits";
   }
+  function applySettings(s) {
+    keep = s.overlayKeepSummary;
+    hotkey = s.hotkeyToggle;
+    $("key").textContent = hotkey;
+    document.documentElement.style.setProperty("--op", s.overlayOpacity);
+  }
+  T.event.listen("settings-changed", (e) => applySettings(e.payload));
   T.event.listen("live", (e) => render(e.payload));
   T.event.listen("overlay-settings", (e) => document.documentElement.style.setProperty("--op", e.payload));
-  T.core.invoke("get_settings").then((s) => document.documentElement.style.setProperty("--op", s.overlayOpacity));
+  T.core.invoke("get_settings").then(applySettings);
 </script>
 </body>
 </html>

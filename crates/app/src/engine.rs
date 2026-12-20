@@ -5,7 +5,9 @@
 use crate::settings::Settings;
 use crate::store::Store;
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
+use d4dps_core::ocr::Detection;
 use d4dps_core::session::SessionRecorder;
+use d4dps_core::tracker::DamageEvent;
 use d4dps_core::{OwnedFrame, Pipeline, format_short};
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -28,6 +30,8 @@ const ROAM_GRACE: Duration = Duration::from_secs(20);
 const RUN_MAX_GAP: Duration = Duration::from_secs(120);
 /// How often the fight in progress is written to disk, so a crash, power
 /// loss or Windows shutdown loses at most this much of it.
+/// Hits read this long before the inventory was seen open are taken back.
+const PANEL_LOOKBACK_MS: f64 = 1500.0;
 const CHECKPOINT: Duration = Duration::from_secs(10);
 /// How often to check that Diablo IV is still running.
 const GAME_CHECK: Duration = Duration::from_secs(2);
@@ -98,6 +102,8 @@ pub enum Cmd {
     Reload(Box<Settings>),
     /// Save the current HUD area as the marker for this activity name.
     TeachActivity(String),
+    /// Sessions were deleted: read the all-time record hit again.
+    RecordsChanged,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -319,6 +325,10 @@ fn run(
     };
     let checkpoint = db_path.with_file_name("unsaved_session.json");
     let recovered = recover(&mut store, &checkpoint);
+    let snapshots = SnapshotWriter::spawn(db_path.with_file_name("hit_snapshots"));
+    // Last session saved in this app run: the overlay's post-run summary and
+    // the "review" hotkey open it. Kept across settings reloads.
+    let mut last_saved: Option<i64> = None;
     'outer: loop {
         let cfg = settings.core_config(&config_dir);
         let roi = cfg.roi;
@@ -371,7 +381,6 @@ fn run(
         let mut fight_start: Option<f64> = None;
         let mut frame_ms_avg = 0.0f64;
         let mut now_ms = 0.0f64;
-        let mut last_saved: Option<i64> = None;
         let (mut w, mut h) = (0, 0);
         let act = ActivityWorker::spawn(config_dir.join("activities"));
         let mut activity: Option<String> = None;
@@ -387,6 +396,9 @@ fn run(
         // The run whose "Dungeon cleared" was already handled, so the session
         // is not ended again while the cleared tracker stays on screen.
         let mut cleared_run: Option<String> = None;
+        // The inventory (alone or beside the blacksmith, a vendor or the
+        // stash) is open: its gold total reads like a damage number.
+        let mut panel_open = false;
         let mut activity_votes: std::collections::HashMap<String, u32> = Default::default();
         let mut last_full_req = Instant::now();
         let mut teach: Option<String> = None;
@@ -424,6 +436,12 @@ fn run(
                         continue 'outer;
                     }
                     Ok(Cmd::EndFight) => end_fight!(),
+                    Ok(Cmd::RecordsChanged) => {
+                        record_hit = store
+                            .as_ref()
+                            .and_then(|s| s.record_hit().ok())
+                            .unwrap_or(0.0);
+                    }
                     Ok(Cmd::TeachActivity(name)) => {
                         teach = Some(name);
                         source.request_full();
@@ -499,6 +517,7 @@ fn run(
             let mut cleared_now = false;
             let mut hud_now: Option<bool> = None;
             let mut taught: Option<Result<String, String>> = None;
+            let mut snap: Option<(OwnedFrame, Vec<Detection>)> = None;
             // Read the screen only while Diablo IV is in front: anything else
             // (a browser, a video, the desktop after the game closed) can
             // show text that looks like damage numbers.
@@ -529,6 +548,9 @@ fn run(
                 events = pipe.events.clone();
                 // A "0" read is never a hit.
                 events.retain(|e| e.correction || e.delta > 0);
+                if settings.hit_snapshots && events.iter().any(|e| !e.correction) {
+                    snap = Some((frame.clone(), pipe.detections.clone()));
+                }
                 new_overflows = pipe.overflows_seen - seen_overflows;
                 seen_overflows = pipe.overflows_seen;
             });
@@ -536,10 +558,28 @@ fn run(
             while let Ok(r) = act.rx.try_recv() {
                 match r {
                     ActResult::Detected(found, cleared, hud) => {
+                        panel_open = false;
                         hold_next = Some(found.as_ref().is_some_and(|f| f.1));
                         activity = found.map(|f| f.0);
                         cleared_now = cleared;
                         hud_now = hud;
+                    }
+                    ActResult::Panel(t) => {
+                        if !panel_open {
+                            // The panel opened up to one detection pass
+                            // (about a second) before it was seen: take back
+                            // what was read since then.
+                            let since = t - PANEL_LOOKBACK_MS;
+                            let dropped = recorder.drop_since(since);
+                            pipe.meter.drop_since(since);
+                            recent.retain(|(rt, _, _)| *rt < since);
+                            if dropped > 0 && !recorder.active() {
+                                peak = 0.0;
+                                biggest = 0.0;
+                                fight_start = None;
+                            }
+                        }
+                        panel_open = true;
                     }
                     ActResult::Taught(t) => taught = Some(t),
                 }
@@ -604,12 +644,18 @@ fn run(
             // After "Dungeon cleared", numbers still floating on screen (and
             // hits on leftovers) must not start a new session or keep the
             // live meter running until the tracker goes away.
+            if panel_open {
+                events.clear();
+            }
             if cleared_run.is_some() {
                 events.clear();
                 pipe.meter.reset_fight();
             }
             match got {
                 Ok(true) => {
+                    if let Some((frame, dets)) = snap.take() {
+                        snapshots.send(frame, dets, &events);
+                    }
                     for e in &events {
                         if !e.correction {
                             recent.push_front((e.t_ms, e.text.clone(), e.class));
@@ -666,6 +712,7 @@ fn run(
                 let r = pipe.report(now_ms);
                 let in_fight = recorder.active();
                 crate::overlay::set_in_fight(in_fight);
+                crate::overlay::set_has_summary(last_saved.is_some());
                 if !in_fight && fight_start.is_some() && r.fight_hits == 0 {
                     fight_start = None;
                 }
@@ -798,6 +845,10 @@ enum ActResult {
     /// marker ("Dungeon cleared") shows, and whether the game HUD shows
     /// (only looked for when no activity is found).
     Detected(Option<(String, bool)>, bool, Option<bool>),
+    /// The inventory panel is open in the frame taken at this time (ms,
+    /// pipeline clock). Activity is not judged then: the panel covers the
+    /// tracker and moves the HUD.
+    Panel(f64),
     Taught(Result<String, String>),
 }
 
@@ -831,6 +882,11 @@ impl ActivityWorker {
                         }
                         let _ = out.send(ActResult::Taught(r));
                     }
+                    if det.panel_open(&view) {
+                        let _ = out.send(ActResult::Panel(view.t_ms));
+                        b.store(false, std::sync::atomic::Ordering::Relaxed);
+                        continue;
+                    }
                     let found = det
                         .detect_marker(&view)
                         .map(|(m, _)| (m.spec.name.clone(), m.spec.whole_run));
@@ -851,5 +907,49 @@ impl ActivityWorker {
 
     fn idle(&self) -> bool {
         !self.busy.load(std::sync::atomic::Ordering::Relaxed) && self.tx.is_empty()
+    }
+}
+
+type SnapJob = (u64, OwnedFrame, Vec<Detection>, Vec<DamageEvent>);
+
+/// Writes "Save hit snapshots" files on its own thread, so PNG encoding
+/// never slows the meter. Frames are dropped while it is busy, and it stops
+/// after `MAX` frames per app run to bound disk use.
+struct SnapshotWriter {
+    tx: crossbeam_channel::Sender<SnapJob>,
+    n: std::cell::Cell<u64>,
+}
+
+impl SnapshotWriter {
+    const MAX: u64 = 400;
+
+    fn spawn(dir: PathBuf) -> Self {
+        let (tx, rx) = crossbeam_channel::bounded::<SnapJob>(4);
+        std::thread::Builder::new()
+            .name("hit-snapshots".into())
+            .spawn(move || {
+                for (n, frame, dets, events) in rx {
+                    if let Err(e) =
+                        d4dps_core::snapshot::write(&dir, n, wall_ms(), &frame, &dets, &events)
+                    {
+                        eprintln!("hit snapshot: {e:#}");
+                    }
+                }
+            })
+            .ok();
+        Self {
+            tx,
+            n: std::cell::Cell::new(0),
+        }
+    }
+
+    fn send(&self, frame: OwnedFrame, dets: Vec<Detection>, events: &[DamageEvent]) {
+        let n = self.n.get();
+        if n >= Self::MAX || !events.iter().any(|e| !e.correction) {
+            return;
+        }
+        if self.tx.try_send((n, frame, dets, events.to_vec())).is_ok() {
+            self.n.set(n + 1);
+        }
     }
 }

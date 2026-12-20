@@ -12,6 +12,7 @@ pub mod ocr;
 pub mod parse;
 pub mod pipeline;
 pub mod session;
+pub mod snapshot;
 pub mod source;
 pub mod synth;
 pub mod tracker;

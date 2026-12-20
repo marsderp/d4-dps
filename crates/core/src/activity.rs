@@ -64,6 +64,11 @@ pub struct MarkerSpec {
     /// floor change apart from leaving the run.
     #[serde(default)]
     pub hud: bool,
+    /// Not an activity: a UI panel (inventory, with the blacksmith, vendor
+    /// or stash beside it). Its gold total is the same khaki as damage
+    /// numbers, so damage is not read while it is open.
+    #[serde(default)]
+    pub panel: bool,
 }
 
 fn yes() -> bool {
@@ -123,6 +128,11 @@ pub struct Marker {
 const COARSE_W: usize = 32;
 
 impl Marker {
+    /// An activity marker, not "Dungeon cleared", the HUD or a UI panel.
+    fn is_activity(&self) -> bool {
+        !self.spec.ends_run && !self.spec.hud && !self.spec.panel
+    }
+
     fn new(spec: MarkerSpec, w: usize, h: usize, gray: Vec<f32>) -> Self {
         let cw = COARSE_W.min(w);
         let ch = ((h * cw) as f32 / w as f32).round().max(3.0) as usize;
@@ -403,7 +413,7 @@ impl ActivityDetector {
         self.markers
             .iter()
             .enumerate()
-            .filter(|(_, m)| !m.spec.ends_run && !m.spec.hud)
+            .filter(|(_, m)| m.is_activity())
             .map(|(i, m)| {
                 (
                     m,
@@ -427,6 +437,14 @@ impl ActivityDetector {
             .any(|m| m.score(frame) >= m.spec.threshold)
     }
 
+    /// Whether a UI panel with a gold total (inventory) is open.
+    pub fn panel_open(&self, frame: &Frame) -> bool {
+        self.markers
+            .iter()
+            .filter(|m| m.spec.panel)
+            .any(|m| m.score_local(frame) >= m.spec.threshold || m.score(frame) >= m.spec.threshold)
+    }
+
     /// Whether the game HUD shows, or `None` without a HUD marker.
     pub fn hud_visible(&self, frame: &Frame) -> Option<bool> {
         let hud: Vec<_> = self.markers.iter().filter(|m| m.spec.hud).collect();
@@ -440,7 +458,7 @@ impl ActivityDetector {
     pub fn detect_full(&self, frame: &Frame) -> Option<(&str, f32)> {
         self.markers
             .iter()
-            .filter(|m| !m.spec.ends_run && !m.spec.hud)
+            .filter(|m| m.is_activity())
             .map(|m| (m, m.score(frame)))
             .filter(|(m, s)| *s >= m.spec.threshold)
             .max_by(|a, b| a.1.total_cmp(&b.1))
@@ -463,6 +481,7 @@ pub fn teach(frame: &Frame, name: &str, roi: [f32; 4], anchor: Anchor, dir: &Pat
             whole_run: true,
             ends_run: false,
             hud: false,
+            panel: false,
         },
         dir,
     )
