@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.0](https://github.com/marsderp/d4-dps/compare/v0.6.1...v0.7.0) (2026-12-20)
+
+
+### Features
+
+* **activity:** Nightmare Dungeons and Helltide as whole-run activities ([e30695d](https://github.com/marsderp/d4-dps/commit/e30695d153004730f4527b603a254480a442bb86))
+* **overlay:** show the current activity ([c7552cd](https://github.com/marsderp/d4-dps/commit/c7552cd9ae072820825daf3e6361baad6d600021))
+
 ## [0.6.1](https://github.com/marsderp/d4-dps/compare/v0.6.0...v0.6.1) (2026-12-20)
 
 
