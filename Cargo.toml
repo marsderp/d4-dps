@@ -6,6 +6,8 @@ default-members = ["crates/core", "crates/cli"]
 [workspace.package]
 version = "0.7.0"
 edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/marsderp/d4-dps"
 
 [profile.release]
 opt-level = 3

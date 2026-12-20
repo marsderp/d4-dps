@@ -2,13 +2,15 @@
 
 A DPS meter for Diablo IV that reads only the screen. No memory reading and no injection: it captures the desktop, finds the floating damage numbers, reads them with fixed-font template matching, and sums them. Windows only, because Diablo IV has no macOS or Linux build.
 
+D4 DPS is a fan project. It is not affiliated with or endorsed by Blizzard Entertainment. Diablo is a trademark of Blizzard Entertainment, Inc.
+
 - **Live view.** Rolling DPS, fight total, hits, biggest hit, peak DPS, and recent hits colored by type (normal, critical, vulnerable).
 - **In-game overlay.** Shows `DPS: #.## M/B/T/Q` at the top left by default, because the minimap is top right. It is click-through, left out of screen capture, and shown only while Diablo IV is focused.
 - **Sessions.** A fight ends after 10 s without hits. A whole Pit, Tower, Nightmare Dungeon, Echoing Hatred or Helltide visit stays one session with no idle cutoff. It ends on "Dungeon cleared", when you are back in town (HUD showing, tracker gone after a loading screen) for 5 s, 20 s after leaving a Helltide, or when Diablo IV closes. Sessions are stored locally in SQLite.
 - **Compare.** Pick two sessions and compare DPS over time or total damage, aligned at the first hit, either as absolute values or as B as a % of A.
 - **Records.** Highest hit, peak DPS, best average and most damage, plus the top 10 hits and lifetime totals.
 - **Tray and hotkeys.** F9 shows or hides the window and F10 ends a fight; both are configurable. The app can open on startup, minimize to the tray, and exit from the tray.
-- **Updates.** In-app updates work the same way as in nidi: a minisign-signed `latest.json` on the `d4dps-latest` release of the public `marsderp/packages` repo, plus a manual "Check for updates" in Settings and the tray. Installs go through Scoop.
+- **Updates.** In-app updates from a minisign-signed `latest.json` on the `d4dps-latest` release of `marsderp/packages`, plus a manual "Check for updates" in Settings and the tray. Installs go through Scoop (`scoop bucket add marsderp https://github.com/marsderp/scoop-bucket`, then `scoop install marsderp/d4dps`).
 - **Portable.** `D4DPS_<version>_x64_portable.exe` runs from any folder without installing. Outside Program Files the app is portable: settings, markers and sessions go to a `data` folder next to the exe (copied once from an earlier installed copy), updates replace the exe in place after the signature check and relaunch it, and "Open on startup" points at wherever the exe is now. It needs the WebView2 Runtime, which Windows 11 and current Windows 10 include.
 
 ## Requirements
@@ -96,23 +98,7 @@ To run the app on Windows, go to `crates/app` and run `npx @tauri-apps/cli@2 dev
 
 ## Releases
 
-These follow nidi's flow:
-
-- `release-please.yml` keeps a release PR open. Merging it tags `vX.Y.Z` and calls `release.yml`.
-- `release.yml` builds the `.msi` on `windows-latest` and attaches it and the portable exe (the same `d4dps-app.exe` the .msi installs) to the release. If Azure Artifact Signing secrets exist, the build is signed with them.
-- `publish-updates.yml` collects the `.msi` and portable exe (`.github/scripts/prepare-release.sh`), signs both for the updater when the key exists and writes `latest.json` (the portable exe is the `windows-x86_64-portable` platform), then runs the shared action `marsderp/packages@main` in the same job. That step puts the `.msi` on the `d4dps-v<version>` release of `marsderp/packages`, points `bucket/d4dps.json` in `marsderp/scoop-bucket` at the portable exe, and replaces `latest.json` on the `d4dps-latest` release last. The full scheme, shared by all marsderp apps, is in the `marsderp/packages` README.
-
-Install: `scoop bucket add marsderp https://github.com/marsderp/scoop-bucket`, then `scoop install marsderp/d4dps`.
-
-Repository secrets:
-
-| Name | Use |
-| --- | --- |
-| `RELEASE_TOKEN` | Fine-grained PAT, Contents read and write on `marsderp/packages` and `marsderp/scoop-bucket`. Without it nothing is published. |
-| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Updater signing key (`npx @tauri-apps/cli signer generate`). Put the public key in `crates/app/tauri.conf.json` `plugins.updater.pubkey`. Until both are set there is no update feed and the app does not offer updates; Scoop still works. |
-| Azure `AZURE_*` secrets | Optional code signing, same as nidi. |
-
-The feed URL in `plugins.updater.endpoints` is baked into every installed copy, so do not rename `marsderp/packages` or the `d4dps-latest` release.
+Releases are cut with release-please and built by GitHub Actions. Only builds signed with the project's updater key are offered as in-app updates; a fork's builds check the same feed but cannot publish to it.
 
 ## Limits
 
@@ -120,3 +106,11 @@ The feed URL in `plugins.updater.endpoints` is baked into every installed copy, 
 - Rounded suffixes (`92.4B`) lose precision below the shown digits.
 - Damage over time is counted only when it shows as numbers.
 - White numbers are counted by default, because they can be the biggest hits. Turn off **Settings > Count white numbers** if numbers that are not yours get counted.
+
+## Contributing
+
+Issues and pull requests are welcome. Run `cargo fmt`, `cargo clippy` and `cargo test -p d4dps-core` before opening a pull request.
+
+## License
+
+GPL-3.0-or-later; see [LICENSE](LICENSE). Forks and modified versions you distribute must stay under the same license and ship their source.

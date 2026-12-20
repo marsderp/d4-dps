@@ -2,6 +2,8 @@
 name = "d4dps-app"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Screen-only Diablo IV DPS meter"
 publish = false
 default-run = "d4dps-app"
