@@ -19,9 +19,15 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
 
+# Read-only token: pull requests from forks get nothing they could misuse.
+permissions:
+  contents: read
+
 jobs:
   check:
-    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    # LINUX_RUNNER may name a self-hosted runner. Pull requests from forks
+    # always run on GitHub's own runners, never on ours.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v7
       - name: Rust version
