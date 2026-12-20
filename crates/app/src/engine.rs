@@ -314,6 +314,22 @@ fn run(
         let mut notice: Option<String> = None;
         let activity_roi = settings.activity_roi;
 
+        // End the fight: save its session (if any) and clear the live
+        // numbers, so the Live view and overlay stop with it.
+        macro_rules! end_fight {
+            () => {{
+                if let Some(rec) = recorder.finish() {
+                    last_saved = save(&mut store, rec.clone(), &mut activity_votes).or(last_saved);
+                    record_hit = record_hit.max(rec.summary.biggest_hit as f64);
+                }
+                pipe.meter.reset_fight();
+                pipe.tracker.reset();
+                peak = 0.0;
+                biggest = 0.0;
+                fight_start = None;
+            }};
+        }
+
         loop {
             // Commands.
             loop {
@@ -325,18 +341,7 @@ fn run(
                         settings = *s;
                         continue 'outer;
                     }
-                    Ok(Cmd::EndFight) => {
-                        if let Some(rec) = recorder.finish() {
-                            last_saved =
-                                save(&mut store, rec.clone(), &mut activity_votes).or(last_saved);
-                            record_hit = record_hit.max(rec.summary.biggest_hit as f64);
-                        }
-                        pipe.meter.reset_fight();
-                        pipe.tracker.reset();
-                        peak = 0.0;
-                        biggest = 0.0;
-                        fight_start = None;
-                    }
+                    Ok(Cmd::EndFight) => end_fight!(),
                     Ok(Cmd::TeachActivity(name)) => {
                         teach = Some(name);
                         source.request_full();
@@ -417,11 +422,8 @@ fn run(
                         // Run complete: its session ends now, not after the
                         // looting and glyph upgrades that follow.
                         if cleared_run.as_deref() != Some(name.as_str()) {
-                            if let Some(rec) = recorder.finish() {
-                                last_saved = save(&mut store, rec.clone(), &mut activity_votes)
-                                    .or(last_saved);
-                                record_hit = record_hit.max(rec.summary.biggest_hit as f64);
-                            }
+                            end_fight!();
+                            notice = Some(format!("{name} cleared. Session saved."));
                             cleared_run = Some(name);
                         }
                         run = None;
@@ -445,11 +447,7 @@ fn run(
                     // session now rather than after the idle cutoff.
                     run = None;
                     cleared_run = None;
-                    if let Some(rec) = recorder.finish() {
-                        last_saved =
-                            save(&mut store, rec.clone(), &mut activity_votes).or(last_saved);
-                        record_hit = record_hit.max(rec.summary.biggest_hit as f64);
-                    }
+                    end_fight!();
                 } else if !h {
                     cleared_run = None;
                 }
@@ -465,6 +463,13 @@ fn run(
                 && let Some(a) = &activity
             {
                 *activity_votes.entry(a.clone()).or_default() += 1;
+            }
+            // After "Dungeon cleared", numbers still floating on screen (and
+            // hits on leftovers) must not start a new session or keep the
+            // live meter running until the tracker goes away.
+            if cleared_run.is_some() {
+                events.clear();
+                pipe.meter.reset_fight();
             }
             match got {
                 Ok(true) => {
