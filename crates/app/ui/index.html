@@ -14,7 +14,6 @@
       <nav aria-label="Sections">
         <button data-view="live" aria-current="page">Live</button>
         <button data-view="sessions">Sessions</button>
-        <button data-view="compare">Compare</button>
         <button data-view="records">Records</button>
         <button data-view="settings">Settings</button>
       </nav>
@@ -67,23 +66,8 @@
     <section id="view-sessions" class="view" aria-label="Sessions">
       <div class="split">
         <div class="panel list" id="session-list" role="listbox" aria-label="Saved sessions"></div>
-        <div class="detail" id="session-detail"><div class="panel empty">No sessions yet. Fights are saved when they end.</div></div>
+        <div class="detail" id="session-detail"><div class="panel empty">Loading…</div></div>
       </div>
-    </section>
-
-    <!-- Compare -->
-    <section id="view-compare" class="view" aria-label="Compare">
-      <div class="pickers">
-        <label><span class="sw" style="background:var(--accent)"></span>A <select id="cmp-a"></select></label>
-        <label><span class="sw" style="background:var(--blue)"></span>B <select id="cmp-b"></select></label>
-        <div class="seg" role="group" aria-label="Metric"><button data-metric="dps" aria-pressed="true">DPS over time</button><button data-metric="cumulative" aria-pressed="false">Total damage</button></div>
-        <div class="seg" role="group" aria-label="Scale"><button data-mode="abs" aria-pressed="true">Absolute</button><button data-mode="rel" aria-pressed="false">B as % of A</button></div>
-      </div>
-      <div class="panel" style="margin-bottom:16px">
-        <h2 id="cmp-title">Aligned at first hit</h2>
-        <svg id="cmp-chart" role="img" aria-label="Comparison chart" width="100%" height="280" viewBox="0 0 960 280" preserveAspectRatio="none"></svg>
-      </div>
-      <div class="panel"><table id="cmp-table"></table></div>
     </section>
 
     <!-- Records -->

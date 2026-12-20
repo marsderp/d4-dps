@@ -29,6 +29,13 @@ function fmt(x, d = 2) {
   while (x >= 1000 && i < SUF.length - 1) { x /= 1000; i++; }
   return (i === 0 ? Math.round(x).toString() : x.toFixed(d)) + SUF[i];
 }
+// Exact totals and hits come as digit strings (u128). Show them short like
+// everything else; the exact value is in the tooltip.
+const big = (v) => {
+  const raw = String(v ?? "").replace(/,/g, "");
+  return /^\d+$/.test(raw) ? fmt(Number(raw)) : String(v ?? "");
+};
+const bigEl = (v, attrs = {}) => el("span", { ...attrs, title: String(v ?? "") }, big(v));
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const when = (ms) => new Date(ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const CLASS = { 1: "", 2: "crit", 3: "vuln", 4: "white" };
@@ -84,7 +91,6 @@ function show(v) {
   });
   document.querySelectorAll(".view").forEach((s) => s.classList.toggle("active", s.id === "view-" + v));
   if (v === "sessions") loadSessions();
-  if (v === "compare") loadCompare();
   if (v === "records") loadRecords();
   if (v === "settings") renderSettings();
 }
@@ -96,7 +102,8 @@ let settings = null, defaults = null, lastSaved = null;
 function renderLive(l) {
   $("dps").textContent = fmt(l.rollingDps);
   $("avg").textContent = fmt(l.fightAvgDps);
-  $("total").textContent = l.fightTotal || fmt(l.fightTotalF);
+  $("total").textContent = l.fightTotal ? big(l.fightTotal) : fmt(l.fightTotalF);
+  $("total").title = l.fightTotal || "";
   $("secs").textContent = `${l.fightSecs.toFixed(1)} s`;
   $("hits").textContent = l.fightHits;
   $("rate").textContent = `${l.fightSecs > 0 ? (l.fightHits / l.fightSecs).toFixed(1) : 0} per s`;
@@ -136,8 +143,11 @@ $("reset").addEventListener("click", () => invoke("reset_fight"));
 T.event.listen("live", (e) => renderLive(e.payload));
 invoke("get_live").then(renderLive);
 
-// ---------- sessions ----------
-let sessions = [], selected = null, detailMetric = "dps";
+// ---------- sessions (and compare) ----------
+// Click a session to see it. Tick a second one ("Compare") to see A vs B in
+// the same pane. A is the clicked session, B the ticked one.
+let sessions = [], selected = null, cmpB = null;
+let detailMetric = "dps", cmpMode = "abs";
 async function loadSessions() {
   const [rows] = await invoke("list_sessions", { limit: 500 });
   sessions = rows;
@@ -148,15 +158,36 @@ async function loadSessions() {
     return;
   }
   if (!rows.some((r) => r.id === selected)) selected = rows[0].id;
-  list.replaceChildren(...rows.map((r) => el("div", {
-      class: "item" + (r.id === selected ? " sel" : ""), role: "option", tabindex: 0, "aria-selected": r.id === selected,
-      onclick: () => { selected = r.id; loadSessions(); },
-      onkeydown: (e) => { if (e.key === "Enter") { selected = r.id; loadSessions(); } },
-    },
-    el("span", { class: "t" }, r.label || "Other"), el("span", { class: "num", style: "font-weight:600" }, fmt(r.avgDps) + " DPS"),
-    el("span", { class: "d" }, `${when(r.startedAtMs)} · ${clock(r.durationS)}${flags(r) ? " · " + flags(r) : ""}`), el("span", { class: "d num" }, r.total))));
-  loadDetail(selected);
+  if (cmpB === selected || !rows.some((r) => r.id === cmpB)) cmpB = null;
+  const pick = (id) => { selected = id; if (cmpB === id) cmpB = null; loadSessions(); };
+  list.replaceChildren(
+    el("div", { class: "hint muted" }, "Click a session to see it. Tick Compare on another to see both."),
+    ...rows.map((r) => {
+      const isA = r.id === selected, isB = r.id === cmpB;
+      const tick = isA && !cmpB ? null : el("label", { class: "cmp-tick" + (isB ? " on" : ""), title: isA ? "This is A" : "Compare with the selected session",
+          onclick: (e) => e.stopPropagation() },
+        el("input", { type: "checkbox", checked: isB, disabled: isA, "aria-label": `Compare ${r.label || "Other"} with the selected session`,
+          onchange: (e) => { cmpB = e.target.checked ? r.id : null; loadSessions(); } }),
+        isA ? (cmpB ? el("span", { class: "ab a" }, "A") : null) : isB ? el("span", { class: "ab b" }, "B") : "Compare");
+      return el("div", {
+          class: "item" + (isA ? " sel" : "") + (isB ? " selb" : ""), role: "option", tabindex: 0, "aria-selected": String(isA),
+          onclick: () => pick(r.id),
+          onkeydown: (e) => { if (e.key === "Enter") pick(r.id); },
+        },
+        el("span", { class: "t" }, r.label || "Other"), el("span", { class: "num", style: "font-weight:600" }, fmt(r.avgDps) + " DPS"),
+        el("span", { class: "d" }, `${when(r.startedAtMs)} · ${clock(r.durationS)}${flags(r) ? " · " + flags(r) : ""}`), bigEl(r.total, { class: "d num" }),
+        tick);
+    }));
+  try {
+    if (cmpB) await loadCompare(selected, cmpB);
+    else await loadDetail(selected);
+  } catch (e) {
+    $("session-detail").replaceChildren(el("div", { class: "panel empty" }, `Could not load this session: ${e}`));
+  }
 }
+const metricSeg = (cur, set) => el("div", { class: "seg", role: "group", "aria-label": "Chart" },
+  ...[["dps", "DPS over time"], ["cumulative", "Total damage"]].map(([k, t]) =>
+    el("button", { "aria-pressed": String(cur === k), onclick: () => { set(k); loadSessions(); } }, t)));
 async function loadDetail(id) {
   const d = await invoke("get_session", { id });
   const box = $("session-detail");
@@ -172,92 +203,78 @@ async function loadDetail(id) {
     if (!armed) { armed = true; del.textContent = "Click again to delete"; setTimeout(() => { armed = false; del.textContent = "Delete"; }, 3000); return; }
     await invoke("delete_session", { id }); selected = null; loadSessions();
   });
-  const cmp = el("button", { class: "btn small", onclick: () => { cmpA = id; show("compare"); } }, "Compare…");
-  const seg = el("div", { class: "seg", role: "group", "aria-label": "Chart" },
-    ...[["dps", "DPS over time"], ["cumulative", "Total damage"]].map(([k, t]) =>
-      el("button", { "aria-pressed": detailMetric === k, onclick: () => { detailMetric = k; loadDetail(id); } }, t)));
   const chartSvg = svg("svg", { width: "100%", height: 240, viewBox: "0 0 640 240", preserveAspectRatio: "none", role: "img", "aria-label": "Session chart" });
   chart(chartSvg, 640, 240, [{ points: d.timeline.map((p) => [p.tS, p[detailMetric]]), color: "#F2A33A" }]);
   box.replaceChildren(
-    el("div", { class: "titlerow" }, name, cmp, del),
+    el("div", { class: "titlerow" }, name, del),
     el("div", { class: "muted", style: "font-size:12px;margin-top:-10px;padding-left:6px" }, `${when(s.startedAtMs)} · ${clock(s.durationS)}`),
     ...[notes(s)].filter(Boolean),
     el("div", { class: "grid4" },
-      stat("Total damage", s.total, `${s.hits} hits`),
+      stat("Total damage", bigEl(s.total), `${s.hits} hits`),
       stat("Average DPS", fmt(s.avgDps), clock(s.durationS)),
       stat("Peak DPS", fmt(s.peakDps), "rolling window"),
-      stat("Biggest hit", s.biggestHit, "")),
-    el("div", { class: "panel" }, el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px" }, el("h2", { style: "margin:0" }, "Timeline"), seg), chartSvg));
+      stat("Biggest hit", bigEl(s.biggestHit), "")),
+    el("div", { class: "panel" }, el("div", { class: "panelhead" }, el("h2", { style: "margin:0" }, "Timeline"), metricSeg(detailMetric, (k) => (detailMetric = k))), chartSvg));
 }
 // Informational flags; nothing is removed from totals.
 const flags = (s) => [s.outlier && "outlier hit", s.overflowHits > 0 && "overflow seen"].filter(Boolean).join(" · ");
 function notes(s) {
   const out = [];
-  if (s.outlier) out.push(`The biggest hit (${s.biggestHit}) is more than 100× the typical hit. It is counted; keep it in mind when comparing.`);
+  if (s.outlier) out.push(`The biggest hit (${big(s.biggestHit)}) is more than 100× the typical hit. It is counted; keep it in mind when comparing.`);
   if (s.overflowHits > 0) out.push(`The game showed ${s.overflowHits} overflowed number${s.overflowHits > 1 ? "s" : ""} (like -9,223,372,036,854,775,808). Not counted.`);
   return out.length ? el("div", { class: "panel", style: "border-color:var(--accent);font-size:13px" }, ...out.map((t) => el("div", {}, t))) : null;
 }
 const stat = (k, v, s) => el("div", { class: "stat" }, el("div", { class: "k" }, k), el("div", { class: "v" }, v), el("div", { class: "s" }, s));
 
-// ---------- compare ----------
-let cmpA = null, cmpB = null, cmpMetric = "dps", cmpMode = "abs";
-async function loadCompare() {
-  const [rows] = await invoke("list_sessions", { limit: 500 });
-  sessions = rows;
-  const opts = (sel) => rows.map((r) => el("option", { value: r.id, selected: r.id === sel }, `${r.label || "Other"} · ${when(r.startedAtMs)} · ${fmt(r.avgDps)} DPS`));
-  if (rows.length < 2) {
-    $("cmp-a").replaceChildren(...opts(null)); $("cmp-b").replaceChildren(...opts(null));
-    $("cmp-chart").replaceChildren(); $("cmp-table").replaceChildren(el("tr", {}, el("td", { class: "muted" }, "Save at least two sessions to compare them.")));
-    return;
-  }
-  if (!rows.some((r) => r.id === cmpA)) cmpA = rows[1].id;
-  if (!rows.some((r) => r.id === cmpB) || cmpB === cmpA) cmpB = rows.find((r) => r.id !== cmpA).id;
-  $("cmp-a").replaceChildren(...opts(cmpA));
-  $("cmp-b").replaceChildren(...opts(cmpB));
-  const [a, b] = await Promise.all([invoke("get_session", { id: cmpA }), invoke("get_session", { id: cmpB })]);
-  if (!a || !b) return;
-  const pa = a.timeline.map((p) => [p.tS, p[cmpMetric]]);
-  const pb = b.timeline.map((p) => [p.tS, p[cmpMetric]]);
-  const what = cmpMetric === "dps" ? "Rolling DPS" : "Total damage";
+async function loadCompare(idA, idB) {
+  const [a, b] = await Promise.all([invoke("get_session", { id: idA }), invoke("get_session", { id: idB })]);
+  const box = $("session-detail");
+  if (!a || !b) return box.replaceChildren(el("div", { class: "panel empty" }, "Session not found"));
+  const A = a.session, B = b.session;
+  const pa = a.timeline.map((p) => [p.tS, p[detailMetric]]);
+  const pb = b.timeline.map((p) => [p.tS, p[detailMetric]]);
+  const what = detailMetric === "dps" ? "Rolling DPS" : "Total damage";
+  const chartSvg = svg("svg", { width: "100%", height: 260, viewBox: "0 0 640 260", preserveAspectRatio: "none", role: "img", "aria-label": "Comparison chart" });
+  let title;
   if (cmpMode === "abs") {
-    $("cmp-title").textContent = `${what} · aligned at first hit`;
-    chart($("cmp-chart"), 960, 280, [{ points: pa, color: "#F2A33A" }, { points: pb, color: "#5AA9E6" }]);
+    title = `${what} · aligned at first hit`;
+    chart(chartSvg, 640, 260, [{ points: pa, color: "#F2A33A" }, { points: pb, color: "#5AA9E6" }]);
   } else {
     // B / A at each second both sessions cover.
     const ma = new Map(pa);
     const rel = pb.filter(([t]) => ma.get(t) > 0).map(([t, y]) => [t, (y / ma.get(t)) * 100]);
-    $("cmp-title").textContent = `${what} · B as % of A (dashed line = 100%)`;
-    chart($("cmp-chart"), 960, 280, [{ points: rel, color: "#5AA9E6" }],
+    title = `${what} · B as % of A (dashed line = 100%)`;
+    chart(chartSvg, 640, 260, [{ points: rel, color: "#5AA9E6" }],
       { fmtY: (v) => `${Math.round(v)}%`, yMax: Math.max(110, ...rel.map((p) => p[1])), refLine: 100 });
   }
-  const A = a.session, B = b.session;
+  const modeSeg = el("div", { class: "seg", role: "group", "aria-label": "Scale" },
+    ...[["abs", "Absolute"], ["rel", "B as % of A"]].map(([k, t]) =>
+      el("button", { "aria-pressed": String(cmpMode === k), onclick: () => { cmpMode = k; loadSessions(); } }, t)));
   const row = (k, va, vb, f) => {
     const d = va > 0 ? ((vb - va) / va) * 100 : 0;
     return el("tr", {}, el("td", {}, k), el("td", { class: "num" }, f(va)), el("td", { class: "num" }, f(vb)),
       el("td", { class: "num " + (d > 0.05 ? "up" : d < -0.05 ? "down" : "") }, va > 0 ? `${d > 0 ? "+" : ""}${d.toFixed(1)}%` : "–"));
   };
-  $("cmp-table").replaceChildren(
-    el("tr", {}, el("th", {}, ""), el("th", {}, el("span", { class: "sw", style: "background:var(--accent)" }), "A"), el("th", {}, el("span", { class: "sw", style: "background:var(--blue)" }), "B"), el("th", {}, "B vs A")),
-    row("Average DPS", A.avgDps, B.avgDps, fmt),
-    row("Peak DPS", A.peakDps, B.peakDps, fmt),
-    row("Total damage", A.totalF, B.totalF, fmt),
-    row("Biggest hit", A.biggestHitF, B.biggestHitF, fmt),
-    row("Hits", A.hits, B.hits, (x) => String(x)),
-    row("Duration", A.durationS, B.durationS, clock),
-    ...(flags(A) || flags(B) ? [el("tr", {}, el("td", {}, "Notes"), el("td", { class: "muted" }, flags(A) || "–"), el("td", { class: "muted" }, flags(B) || "–"), el("td", {}, ""))] : []));
+  const who = (s, color, tag) => el("div", { class: "who" }, el("span", { class: "sw", style: `background:${color}` }), el("b", {}, tag + " "),
+    `${s.label || "Other"} · ${when(s.startedAtMs)} · ${clock(s.durationS)}`);
+  box.replaceChildren(
+    el("div", { class: "titlerow" }, el("h1", { class: "cmp-h" }, "Compare"),
+      el("button", { class: "btn small", onclick: () => { cmpB = null; loadSessions(); } }, "Done comparing")),
+    el("div", { class: "whos" }, who(A, "var(--accent)", "A"), who(B, "var(--blue)", "B")),
+    el("div", { class: "panel" },
+      el("div", { class: "panelhead" }, el("h2", { style: "margin:0" }, title),
+        el("div", { style: "display:flex;gap:8px" }, metricSeg(detailMetric, (k) => (detailMetric = k)), modeSeg)),
+      chartSvg),
+    el("div", { class: "panel" }, el("table", {},
+      el("tr", {}, el("th", {}, ""), el("th", {}, el("span", { class: "sw", style: "background:var(--accent)" }), "A"), el("th", {}, el("span", { class: "sw", style: "background:var(--blue)" }), "B"), el("th", {}, "B vs A")),
+      row("Average DPS", A.avgDps, B.avgDps, fmt),
+      row("Peak DPS", A.peakDps, B.peakDps, fmt),
+      row("Total damage", A.totalF, B.totalF, fmt),
+      row("Biggest hit", A.biggestHitF, B.biggestHitF, fmt),
+      row("Hits", A.hits, B.hits, (x) => String(x)),
+      row("Duration", A.durationS, B.durationS, clock),
+      ...(flags(A) || flags(B) ? [el("tr", {}, el("td", {}, "Notes"), el("td", { class: "muted" }, flags(A) || "–"), el("td", { class: "muted" }, flags(B) || "–"), el("td", {}, ""))] : []))));
 }
-$("cmp-a").addEventListener("change", (e) => { cmpA = Number(e.target.value); loadCompare(); });
-$("cmp-b").addEventListener("change", (e) => { cmpB = Number(e.target.value); loadCompare(); });
-document.querySelectorAll("[data-metric]").forEach((b) => b.addEventListener("click", () => {
-  cmpMetric = b.dataset.metric;
-  document.querySelectorAll("[data-metric]").forEach((x) => x.setAttribute("aria-pressed", x === b));
-  loadCompare();
-}));
-document.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => {
-  cmpMode = b.dataset.mode;
-  document.querySelectorAll("[data-mode]").forEach((x) => x.setAttribute("aria-pressed", x === b));
-  loadCompare();
-}));
 
 // ---------- records ----------
 async function loadRecords() {
@@ -266,14 +283,14 @@ async function loadRecords() {
     ? el("div", { class: "stat", style: "cursor:pointer", onclick: () => { selected = row.id; show("sessions"); } }, el("div", { class: "k" }, k), el("div", { class: "v" }, val(row)), el("div", { class: "s" }, `${row.label || "Other"} · ${when(row.startedAtMs)}`))
     : stat(k, "–", "no sessions yet");
   $("rec-cards").replaceChildren(
-    card("Highest hit", r.highestHit, (s) => s.biggestHit),
+    card("Highest hit", r.highestHit, (s) => bigEl(s.biggestHit)),
     card("Peak DPS", r.peakDps, (s) => fmt(s.peakDps)),
     card("Best average DPS", r.bestAvgDps, (s) => fmt(s.avgDps)),
-    card("Most damage", r.mostDamage, (s) => s.total));
+    card("Most damage", r.mostDamage, (s) => bigEl(s.total)));
   $("rec-top").replaceChildren(el("tr", {}, el("th", {}, "#"), el("th", {}, "Hit"), el("th", {}, "Session"), el("th", {}, "When")),
-    ...r.topHits.map((h, i) => el("tr", {}, el("td", {}, i + 1), el("td", { class: "num" }, h.value), el("td", {}, h.label || "Other"), el("td", { class: "muted" }, when(h.startedAtMs)))));
+    ...r.topHits.map((h, i) => el("tr", {}, el("td", {}, i + 1), el("td", { class: "num" }, bigEl(h.value)), el("td", {}, h.label || "Other"), el("td", { class: "muted" }, when(h.startedAtMs)))));
   $("rec-life").replaceChildren(
-    ...[["Sessions", r.sessions], ["Time in combat", clock(r.combatS)], ["Total damage", r.totalDamage], ["Hits", r.hits]]
+    ...[["Sessions", r.sessions], ["Time in combat", clock(r.combatS)], ["Total damage", bigEl(r.totalDamage)], ["Hits", r.hits]]
       .map(([k, v]) => el("tr", {}, el("td", {}, k), el("td", { class: "num" }, v))));
 }
 
@@ -281,10 +298,11 @@ async function loadRecords() {
 // [key, label, help, kind, extra]
 const SETTINGS = [
   ["Capture", [
-    ["monitor", "Monitor", "Index of the screen Diablo IV runs on (0 = primary).", "int", { min: 0, max: 8 }],
+    ["monitorAuto", "Follow Diablo IV", "Capture the screen the game is on, and switch when you move it.", "bool"],
+    ["monitor", "Screen", "Click a screen to always capture that one. Numbers match Windows display settings.", "monitor"],
     ["uiScale", "Game UI scale", "Match Diablo IV's UI scale setting. Number size is measured from screen height, so any resolution or aspect ratio works.", "pct", { min: 50, max: 200 }],
     ["fullNumbers", "Game shows full damage numbers", "Turn on if Diablo IV shows numbers like 104,676,656 instead of 104.6M. Totals are then exact.", "bool"],
-    ["countWhite", "Count white numbers", "White numbers may not be your damage. Off by default.", "bool"],
+    ["countWhite", "Count white numbers", "White numbers can be your biggest hits. Turn off if numbers that aren't yours get counted.", "bool"],
   ]],
   ["Sessions", [
     ["sessionIdleS", "End fight after", "Seconds without hits before a fight ends. Pit, Tower and Echoing Hatred runs stay one session until you leave.", "sec", { min: 2, max: 120 }],
@@ -317,6 +335,7 @@ const show_ = (k, v) => {
   if (kind === "sec") return `${v} s`;
   if (kind === "range") return `${Math.round(v * 100)}%`;
   if (kind === "select") return (x.options.find((o) => o[0] === v) || [v, v])[1];
+  if (kind === "monitor") return "first screen";
   return v === "" ? "none" : String(v);
 };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -345,6 +364,7 @@ function control(k) {
     i.addEventListener("change", () => setSetting(k, i.checked));
     return el("label", { class: "toggle" }, i, el("span"));
   }
+  if (kind === "monitor") return monitorPicker();
   if (kind === "select") {
     const s = el("select", { "aria-label": label }, ...x.options.map(([val, t]) => el("option", { value: val, selected: val === v }, t)));
     s.addEventListener("change", () => setSetting(k, s.value));
@@ -384,9 +404,9 @@ function renderSettings() {
   if (!settings || !defaults) return;
   const root = $("settings");
   const groups = SETTINGS.map(([title, rows]) => el("div", { class: "panel" }, el("h2", {}, title),
-    ...rows.map(([k, label, help]) => el("div", { class: "srow" },
-      el("div", {}, el("div", { class: "lbl" }, label), help ? el("div", { class: "help" }, help) : null),
-      control(k),
+    ...rows.map(([k, label, help, kind]) => el("div", { class: "srow" + (kind === "monitor" ? " wide" : "") },
+      el("div", {}, el("div", { class: "lbl" }, label), help ? el("div", { class: "help" }, help) : null, kind === "monitor" ? control(k) : null),
+      kind === "monitor" ? null : control(k),
       el("button", { class: "reset", "data-key": k, "data-tip": `Reset to default (${show_(k, defaults[k])})`, "aria-label": `Reset ${label} to default`,
         onclick: () => { setSetting(k, structuredClone(defaults[k])); renderSettings(); } },
         resetIcon())))));
@@ -423,6 +443,36 @@ function renderSettings() {
     el("div", { class: "footer-actions" }, el("span", { class: settingsMsg ? "err" : "muted", role: "status" }, settingsMsg || "Changes save automatically."), all));
   updateResetIcons();
   pendingUpdateUi = { upBtn, upMsg };
+}
+// Screens drawn at their real positions and relative sizes, like Windows
+// display settings.
+function monitorPicker() {
+  const box = el("div", { class: "monpick", role: "radiogroup", "aria-label": "Screen to capture" });
+  invoke("list_monitors").then((mons) => {
+    if (!mons.length) return box.replaceChildren(el("div", { class: "help" }, "No screens found."));
+    const W = 520, H = 150, pad = 6;
+    const x0 = Math.min(...mons.map((m) => m.x)), y0 = Math.min(...mons.map((m) => m.y));
+    const x1 = Math.max(...mons.map((m) => m.x + m.width)), y1 = Math.max(...mons.map((m) => m.y + m.height));
+    const k = Math.min((W - 2 * pad) / (x1 - x0), (H - 2 * pad) / (y1 - y0));
+    const ox = (W - (x1 - x0) * k) / 2, oy = (H - (y1 - y0) * k) / 2;
+    box.style.height = H + "px";
+    const auto = settings.monitorAuto;
+    box.classList.toggle("auto", auto);
+    box.replaceChildren(...mons.map((m) => {
+      const on = auto ? m.capturing : settings.monitor === m.index;
+      const b = el("button", {
+          class: "mon" + (on ? " on" : ""), role: "radio", "aria-checked": String(on),
+          title: `Display ${m.display}${m.primary ? " (main)" : ""} · ${m.width}×${m.height}${m.game ? " · Diablo IV is here" : ""}`,
+          style: `left:${ox + (m.x - x0) * k + 2}px;top:${oy + (m.y - y0) * k + 2}px;width:${m.width * k - 4}px;height:${m.height * k - 4}px`,
+          onclick: () => { settings.monitorAuto = false; setSetting("monitor", m.index); renderSettings(); },
+        },
+        el("span", { class: "n" }, String(m.display)),
+        el("span", { class: "tags" }, m.primary ? el("span", { class: "tag" }, "Main") : null, m.game ? el("span", { class: "tag d4" }, "D4") : null),
+        el("span", { class: "res" }, `${m.width}×${m.height}`));
+      return b;
+    }));
+  }).catch((e) => box.replaceChildren(el("div", { class: "err" }, String(e))));
+  return box;
 }
 function resetIcon() {
   const s = svg("svg", { width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
