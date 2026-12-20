@@ -30,6 +30,8 @@ const ROAM_GRACE: Duration = Duration::from_secs(20);
 const RUN_MAX_GAP: Duration = Duration::from_secs(120);
 /// How often the fight in progress is written to disk, so a crash, power
 /// loss or Windows shutdown loses at most this much of it.
+/// Hits read this long before the inventory was seen open are taken back.
+const PANEL_LOOKBACK_MS: f64 = 1500.0;
 const CHECKPOINT: Duration = Duration::from_secs(10);
 /// How often to check that Diablo IV is still running.
 const GAME_CHECK: Duration = Duration::from_secs(2);
@@ -394,6 +396,9 @@ fn run(
         // The run whose "Dungeon cleared" was already handled, so the session
         // is not ended again while the cleared tracker stays on screen.
         let mut cleared_run: Option<String> = None;
+        // The inventory (alone or beside the blacksmith, a vendor or the
+        // stash) is open: its gold total reads like a damage number.
+        let mut panel_open = false;
         let mut activity_votes: std::collections::HashMap<String, u32> = Default::default();
         let mut last_full_req = Instant::now();
         let mut teach: Option<String> = None;
@@ -553,10 +558,28 @@ fn run(
             while let Ok(r) = act.rx.try_recv() {
                 match r {
                     ActResult::Detected(found, cleared, hud) => {
+                        panel_open = false;
                         hold_next = Some(found.as_ref().is_some_and(|f| f.1));
                         activity = found.map(|f| f.0);
                         cleared_now = cleared;
                         hud_now = hud;
+                    }
+                    ActResult::Panel(t) => {
+                        if !panel_open {
+                            // The panel opened up to one detection pass
+                            // (about a second) before it was seen: take back
+                            // what was read since then.
+                            let since = t - PANEL_LOOKBACK_MS;
+                            let dropped = recorder.drop_since(since);
+                            pipe.meter.drop_since(since);
+                            recent.retain(|(rt, _, _)| *rt < since);
+                            if dropped > 0 && !recorder.active() {
+                                peak = 0.0;
+                                biggest = 0.0;
+                                fight_start = None;
+                            }
+                        }
+                        panel_open = true;
                     }
                     ActResult::Taught(t) => taught = Some(t),
                 }
@@ -621,6 +644,9 @@ fn run(
             // After "Dungeon cleared", numbers still floating on screen (and
             // hits on leftovers) must not start a new session or keep the
             // live meter running until the tracker goes away.
+            if panel_open {
+                events.clear();
+            }
             if cleared_run.is_some() {
                 events.clear();
                 pipe.meter.reset_fight();
@@ -819,6 +845,10 @@ enum ActResult {
     /// marker ("Dungeon cleared") shows, and whether the game HUD shows
     /// (only looked for when no activity is found).
     Detected(Option<(String, bool)>, bool, Option<bool>),
+    /// The inventory panel is open in the frame taken at this time (ms,
+    /// pipeline clock). Activity is not judged then: the panel covers the
+    /// tracker and moves the HUD.
+    Panel(f64),
     Taught(Result<String, String>),
 }
 
@@ -851,6 +881,11 @@ impl ActivityWorker {
                             det = ActivityDetector::load_dir(&dir).unwrap_or_default();
                         }
                         let _ = out.send(ActResult::Taught(r));
+                    }
+                    if det.panel_open(&view) {
+                        let _ = out.send(ActResult::Panel(view.t_ms));
+                        b.store(false, std::sync::atomic::Ordering::Relaxed);
+                        continue;
                     }
                     let found = det
                         .detect_marker(&view)

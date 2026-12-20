@@ -97,6 +97,7 @@ fn main() {
                 whole_run: *whole_run,
                 ends_run: *name == "Dungeon cleared",
                 hud: false,
+                panel: false,
             },
             out,
         )
@@ -117,6 +118,28 @@ fn main() {
             whole_run: false,
             ends_run: false,
             hud: true,
+            panel: false,
+        },
+        out,
+    )
+    .unwrap();
+    // The inventory's "Stats & Materials" button: shows with the inventory,
+    // and so with the blacksmith, vendors and stash, whose gold total reads
+    // like a damage number.
+    let f = load(&shots.join("blacksmith.png"));
+    teach_with(
+        &f.view(),
+        MarkerSpec {
+            name: "Inventory".into(),
+            roi: [0.4590, 0.2243, 0.1556, 0.0431],
+            anchor: Anchor::Right,
+            threshold: 0.6,
+            region: [0.5, 0.05, 0.5, 0.4],
+            scales: [0.6, 1.6],
+            whole_run: false,
+            ends_run: false,
+            hud: false,
+            panel: true,
         },
         out,
     )
@@ -142,6 +165,7 @@ fn main() {
         "nmd2.png",
         "nmd2_cleared.png",
         "helltide.png",
+        "blacksmith.png",
     ] {
         let full = load(&shots.join(shot));
         for (tag, f) in variants(&full) {
@@ -155,8 +179,9 @@ fn main() {
                 .collect();
             let cleared = det.run_ended(&f.view());
             let hud = det.hud_visible(&f.view());
+            let panel = det.panel_open(&f.view());
             println!(
-                "{shot:16} {tag:10} -> {:?} cleared={cleared} hud={hud:?} {ms:.0}ms  [{}]",
+                "{shot:16} {tag:10} -> {:?} cleared={cleared} hud={hud:?} panel={panel} {ms:.0}ms  [{}]",
                 found,
                 scores.join(" ")
             );
