@@ -199,7 +199,7 @@ impl Store {
             .query_row(
                 &format!("SELECT {COLS}, timeline FROM sessions WHERE id = ?1"),
                 [id],
-                |r| Ok((row(r)?, r.get::<_, String>(11)?)),
+                |r| Ok((row(r)?, r.get::<_, String>(13)?)),
             )
             .optional()?;
         let Some((session, tl)) = found else {
