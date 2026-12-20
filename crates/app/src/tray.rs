@@ -1,5 +1,6 @@
 //! Tray icon: left click shows the window; menu with Show/Hide, End fight,
-//! Check for updates and Quit.
+//! Check for updates and Quit. While damage is being read (Diablo IV in
+//! front and capture running), the icon shows a red recording dot.
 
 use crate::engine::Cmd;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -40,9 +41,40 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 crate::show_main(tray.app_handle());
             }
         });
-    if let Some(icon) = app.default_window_icon() {
+    let idle = app.default_window_icon().map(|i| i.clone().to_owned());
+    if let Some(icon) = &idle {
         b = b.icon(icon.clone());
     }
-    b.build(app)?;
+    let tray = b.build(app)?;
+    let capturing = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-capturing.png"))?;
+    let app = app.clone();
+    std::thread::Builder::new()
+        .name("tray-state".into())
+        .spawn(move || {
+            let mut shown = false;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let live = app
+                    .try_state::<crate::AppState>()
+                    .and_then(|st| st.engine.live.lock().ok().map(|l| l.capturing))
+                    .unwrap_or(false);
+                let on = live && crate::overlay::game_in_front();
+                if on != shown {
+                    shown = on;
+                    let icon = if on {
+                        Some(capturing.clone())
+                    } else {
+                        idle.clone()
+                    };
+                    let _ = tray.set_icon(icon);
+                    let _ = tray.set_tooltip(Some(if on {
+                        "D4 DPS (reading damage)"
+                    } else {
+                        "D4 DPS"
+                    }));
+                }
+            }
+        })
+        .ok();
     Ok(())
 }
