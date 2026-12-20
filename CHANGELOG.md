@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/marsderp/d4-dps/compare/v0.4.1...v0.5.0) (2026-12-20)
+
+
+### Features
+
+* portable build that runs without installing and updates itself in place ([d595b07](https://github.com/marsderp/d4-dps/commit/d595b0706b5cefad330853602db09592ab24f726))
+
 ## [0.4.1](https://github.com/marsderp/d4-dps/compare/v0.4.0...v0.4.1) (2026-12-20)
 
 
