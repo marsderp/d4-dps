@@ -62,6 +62,8 @@ function chart(node, W, H, series, { fmtY = fmt, fmtX = clock, xMax, yMax, refLi
   const X = (x) => L + (x / xm) * (W - L - R);
   const Y = (y) => H - B - (y / ym) * (H - B - Tp);
   for (const v of yt) {
+    // No data yet: only the zero line, not made-up "1, 1" labels.
+    if (!(ymRaw > 0) && v > 0) continue;
     node.append(svg("line", { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: "#2A2D35" }));
     const t = svg("text", { x: L - 6, y: Y(v) + 4, fill: "#A3A7B0", "font-size": 11, "text-anchor": "end" });
     t.textContent = fmtY(v);
@@ -421,9 +423,24 @@ function control(k) {
   });
   return n;
 }
+// Never leaves the page blank: settings not loaded yet are fetched again,
+// and a section that fails to draw shows its error instead.
 function renderSettings() {
-  if (!settings || !defaults) return;
   const root = $("settings");
+  if (!settings || !defaults) {
+    root.replaceChildren(el("div", { class: "panel empty" }, "Loading settings…"));
+    loadSettings();
+    return;
+  }
+  try {
+    drawSettings(root);
+  } catch (e) {
+    console.error("settings view", e);
+    root.replaceChildren(el("div", { class: "panel" }, el("div", { class: "err" }, `Settings could not be shown: ${e}`),
+      el("button", { class: "btn small", style: "margin-top:10px", onclick: () => { settings = null; renderSettings(); } }, "Try again")));
+  }
+}
+function drawSettings(root) {
   const groups = SETTINGS.map(([title, rows]) => el("div", { class: "panel" }, el("h2", {}, title),
     ...rows.map(([k, label, help, kind]) => el("div", { class: "srow" + (kind === "monitor" ? " wide" : "") },
       el("div", {}, el("div", { class: "lbl" }, label), help ? el("div", { class: "help" }, help) : null, kind === "monitor" ? control(k) : null),
@@ -535,8 +552,20 @@ function applySettingsText() {
   $("idle-note").textContent = `Ends after ${settings.sessionIdleS} s without hits`;
 }
 
-Promise.all([invoke("get_settings"), invoke("get_default_settings")]).then(([s, d]) => {
-  settings = s; defaults = d;
-  applySettingsText();
-  if (view === "settings") renderSettings();
-});
+let settingsLoading = null;
+function loadSettings() {
+  settingsLoading ??= Promise.all([invoke("get_settings"), invoke("get_default_settings")])
+    .then(([s, d]) => {
+      settings = s; defaults = d;
+      applySettingsText();
+      if (view === "settings") renderSettings();
+    })
+    .catch((e) => {
+      console.error("loading settings", e);
+      if (view === "settings") $("settings").replaceChildren(el("div", { class: "panel" }, el("div", { class: "err" }, `Settings could not be loaded: ${e}`),
+        el("button", { class: "btn small", style: "margin-top:10px", onclick: () => renderSettings() }, "Try again")));
+    })
+    .finally(() => { settingsLoading = null; });
+  return settingsLoading;
+}
+loadSettings();
