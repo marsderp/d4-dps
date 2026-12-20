@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/marsderp/d4-dps/compare/v0.5.0...v0.5.1) (2026-12-20)
+
+
+### Bug fixes
+
+* **activity:** stop the fight as soon as a Pit or Tower run is cleared ([28794af](https://github.com/marsderp/d4-dps/commit/28794af2a00cc17d94e5d6b9c465f2171e931c9c))
+
 ## [0.5.0](https://github.com/marsderp/d4-dps/compare/v0.4.1...v0.5.0) (2026-12-20)
 
 
