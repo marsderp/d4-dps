@@ -58,5 +58,5 @@ jobs:
           app: d4dps
           version: ${{ inputs.tag }}
           dist: dist
-          scoop_file: ${{ steps.prep.outputs.msi }}
+          scoop_file: ${{ steps.prep.outputs.portable }}
           token: ${{ secrets.RELEASE_TOKEN }}

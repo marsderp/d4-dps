@@ -100,7 +100,7 @@ These follow nidi's flow:
 
 - `release-please.yml` keeps a release PR open. Merging it tags `vX.Y.Z` and calls `release.yml`.
 - `release.yml` builds the `.msi` on `windows-latest` and attaches it and the portable exe (the same `d4dps-app.exe` the .msi installs) to the release. If Azure Artifact Signing secrets exist, the build is signed with them.
-- `publish-updates.yml` collects the `.msi` and portable exe (`.github/scripts/prepare-release.sh`), signs both for the updater when the key exists and writes `latest.json` (the portable exe is the `windows-x86_64-portable` platform), then runs the shared action `marsderp/packages@main` in the same job. That step puts the `.msi` on the `d4dps-v<version>` release of `marsderp/packages`, points `bucket/d4dps.json` in `marsderp/scoop-bucket` at it, and replaces `latest.json` on the `d4dps-latest` release last. The full scheme, shared by all marsderp apps, is in the `marsderp/packages` README.
+- `publish-updates.yml` collects the `.msi` and portable exe (`.github/scripts/prepare-release.sh`), signs both for the updater when the key exists and writes `latest.json` (the portable exe is the `windows-x86_64-portable` platform), then runs the shared action `marsderp/packages@main` in the same job. That step puts the `.msi` on the `d4dps-v<version>` release of `marsderp/packages`, points `bucket/d4dps.json` in `marsderp/scoop-bucket` at the portable exe, and replaces `latest.json` on the `d4dps-latest` release last. The full scheme, shared by all marsderp apps, is in the `marsderp/packages` README.
 
 Install: `scoop bucket add marsderp https://github.com/marsderp/scoop-bucket`, then `scoop install marsderp/d4dps`.
 
