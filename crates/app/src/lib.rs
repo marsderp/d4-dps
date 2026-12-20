@@ -107,6 +107,52 @@ fn get_settings(state: State<'_, AppState>) -> Settings {
     state.settings.lock().map(|s| s.clone()).unwrap_or_default()
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MonitorInfo {
+    index: u32,
+    display: u32,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    primary: bool,
+    /// Diablo IV was last seen on this monitor.
+    game: bool,
+    /// Being captured now.
+    capturing: bool,
+}
+
+#[tauri::command]
+fn list_monitors() -> Vec<MonitorInfo> {
+    #[cfg(windows)]
+    {
+        use d4dps_core::capture_win::list_outputs;
+        let cur = engine::CAPTURE_OUTPUT.load(std::sync::atomic::Ordering::Relaxed);
+        let game = overlay::game_center();
+        list_outputs()
+            .into_iter()
+            .map(|o| MonitorInfo {
+                game: game.is_some_and(|(x, y)| {
+                    x >= o.x && y >= o.y && x < o.x + o.width as i32 && y < o.y + o.height as i32
+                }),
+                capturing: cur == o.index as i32,
+                index: o.index,
+                display: o.display,
+                x: o.x,
+                y: o.y,
+                width: o.width,
+                height: o.height,
+                primary: o.primary,
+            })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 #[tauri::command]
 fn set_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> CmdResult<()> {
     let old = state.settings.lock().map_err(err)?.clone();
@@ -121,6 +167,7 @@ fn set_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) 
         apply_autostart(&app, settings.open_on_startup)?;
     }
     let capture_changed = old.monitor != settings.monitor
+        || old.monitor_auto != settings.monitor_auto
         || old.ui_scale != settings.ui_scale
         || old.session_idle_s != settings.session_idle_s
         || old.rolling_window_s != settings.rolling_window_s
@@ -249,6 +296,7 @@ pub fn run() {
             set_settings,
             get_default_settings,
             app_version,
+            list_monitors,
             updater::update_check,
             updater::update_install,
         ])

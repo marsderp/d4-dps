@@ -96,6 +96,13 @@ pub fn place(pos: &str, game: (i32, i32, i32, i32), size: (i32, i32)) -> (i32, i
     (x, y)
 }
 
+/// Center of the Diablo IV window, last time it was in the foreground.
+static GAME_CENTER: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+
+pub fn game_center() -> Option<(i32, i32)> {
+    GAME_CENTER.lock().ok().and_then(|g| *g)
+}
+
 fn watch(app: AppHandle) {
     let mut shown = false;
     let mut last_rect = (0, 0, 0, 0);
@@ -106,7 +113,13 @@ fn watch(app: AppHandle) {
         };
         let wanted = ENABLED.load(Ordering::Relaxed)
             && (!HIDE_IDLE.load(Ordering::Relaxed) || IN_FIGHT.load(Ordering::Relaxed));
-        let game = if wanted { game_window_rect() } else { None };
+        let fg = game_window_rect();
+        if let Some((x, y, gw, gh)) = fg
+            && let Ok(mut c) = GAME_CENTER.lock()
+        {
+            *c = Some((x + gw / 2, y + gh / 2));
+        }
+        let game = if wanted { fg } else { None };
         match game {
             Some(rect) => {
                 let pos = POSITION.lock().map(|p| p.clone()).unwrap_or_default();

@@ -46,6 +46,72 @@ pub struct DesktopDuplication {
     frame: OwnedFrame,
 }
 
+/// One monitor as DXGI enumerates it. `index` is what
+/// `DesktopDuplication::new` takes; `display` is the Windows display number
+/// from the device name (`\\.\DISPLAY2` -> 2), which is what people see.
+#[derive(Clone, Debug)]
+pub struct OutputInfo {
+    pub index: u32,
+    pub display: u32,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    /// The primary monitor sits at the desktop origin.
+    pub primary: bool,
+}
+
+/// All monitors attached to the desktop, in capture-index order.
+pub fn list_outputs() -> Vec<OutputInfo> {
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+            return out;
+        };
+        let mut n = 0u32;
+        let mut a = 0u32;
+        while let Ok(adapter) = factory.EnumAdapters1(a) {
+            let mut o = 0u32;
+            while let Ok(output) = adapter.EnumOutputs(o) {
+                if let Ok(d) = output.GetDesc() {
+                    let r = d.DesktopCoordinates;
+                    let len = d.DeviceName.iter().position(|&c| c == 0).unwrap_or(32);
+                    let name = String::from_utf16_lossy(&d.DeviceName[..len]);
+                    let digits: String = name
+                        .chars()
+                        .rev()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    out.push(OutputInfo {
+                        index: n,
+                        display: digits.parse().unwrap_or(n + 1),
+                        x: r.left,
+                        y: r.top,
+                        width: (r.right - r.left) as u32,
+                        height: (r.bottom - r.top) as u32,
+                        primary: r.left == 0 && r.top == 0,
+                    });
+                }
+                n += 1;
+                o += 1;
+            }
+            a += 1;
+        }
+    }
+    out
+}
+
+/// The capture index of the monitor that holds the point (x, y).
+pub fn output_at(x: i32, y: i32) -> Option<u32> {
+    list_outputs()
+        .into_iter()
+        .find(|o| x >= o.x && y >= o.y && x < o.x + o.width as i32 && y < o.y + o.height as i32)
+        .map(|o| o.index)
+}
+
 fn find_output(index: u32) -> Result<(IDXGIAdapter1, IDXGIOutput1)> {
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().context("CreateDXGIFactory1")?;
