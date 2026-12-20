@@ -43,7 +43,30 @@ pub fn apply_settings(app: &AppHandle, s: &Settings) {
     if !s.overlay_enabled
         && let Some(w) = app.get_webview_window("overlay")
     {
-        let _ = w.hide();
+        hide(&w);
+    }
+}
+
+/// Hides the overlay. On Windows this goes through the Win32 call, because
+/// the overlay is shown with ShowWindow(SW_SHOWNOACTIVATE), which Tauri does
+/// not track: Tauri's own hide() then thinks the window is already hidden
+/// and does nothing, which left the overlay up over other apps.
+fn hide(w: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    win::hide(w);
+    #[cfg(not(windows))]
+    let _ = w.hide();
+}
+
+/// Whether the overlay window is on screen, as Windows sees it.
+fn is_visible(w: &tauri::WebviewWindow) -> bool {
+    #[cfg(windows)]
+    {
+        win::is_visible(w)
+    }
+    #[cfg(not(windows))]
+    {
+        w.is_visible().unwrap_or(false)
     }
 }
 
@@ -97,11 +120,14 @@ fn watch(app: AppHandle) {
                     shown = true;
                 }
             }
-            None if shown => {
-                let _ = w.hide();
+            // Checked every tick, not only on the change, so the overlay can
+            // never stay up while another window is in front.
+            None => {
+                if shown || is_visible(&w) {
+                    hide(&w);
+                }
                 shown = false;
             }
-            None => {}
         }
     }
 }
@@ -127,9 +153,9 @@ mod win {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-        GetWindowThreadProcessId, SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, SetWindowLongPtrW,
-        ShowWindow, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TRANSPARENT,
+        GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE,
+        SetWindowDisplayAffinity, SetWindowLongPtrW, ShowWindow, WDA_EXCLUDEFROMCAPTURE,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
     use windows::core::PWSTR;
 
@@ -158,6 +184,18 @@ mod win {
                 let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
             }
         }
+    }
+
+    pub fn hide(w: &tauri::WebviewWindow) {
+        if let Some(h) = hwnd(w) {
+            unsafe {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+        }
+    }
+
+    pub fn is_visible(w: &tauri::WebviewWindow) -> bool {
+        hwnd(w).is_some_and(|h| unsafe { IsWindowVisible(h).as_bool() })
     }
 
     pub fn foreground_d4() -> Option<(i32, i32, i32, i32)> {
