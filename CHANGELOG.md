@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.0](https://github.com/marsderp/d4-dps/compare/v0.7.0...v0.8.0) (2026-12-20)
+
+
+### Features
+
+* **debug:** "Save hit snapshots" setting writes each counted hit's crop and value ([7cce3ff](https://github.com/marsderp/d4-dps/commit/7cce3ff2bb7a6b5dd9ba1797aef0ab1276e29e8e))
+* **overlay:** keep the last run's summary with a DPS sparkline; Current tab shows the latest session ([3baeb10](https://github.com/marsderp/d4-dps/commit/3baeb1078038814a163082a8a96a1ddee6f96e37))
+
 ## [0.7.0](https://github.com/marsderp/d4-dps/compare/v0.6.1...v0.7.0) (2026-12-20)
 
 
