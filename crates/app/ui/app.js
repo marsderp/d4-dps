@@ -144,9 +144,10 @@ T.event.listen("live", (e) => renderLive(e.payload));
 invoke("get_live").then(renderLive);
 
 // ---------- sessions (and compare) ----------
-// Click a session to see it. Tick a second one ("Compare") to see A vs B in
-// the same pane. A is the clicked session, B the ticked one.
+// Click a session to see it; "Compare" on another shows A (open) vs B in
+// the same pane. Checkboxes select sessions for deleting.
 let sessions = [], selected = null, cmpB = null;
+const checked = new Set();
 let detailMetric = "dps", cmpMode = "abs";
 async function loadSessions() {
   const [rows] = await invoke("list_sessions", { limit: 500 });
@@ -159,24 +160,44 @@ async function loadSessions() {
   }
   if (!rows.some((r) => r.id === selected)) selected = rows[0].id;
   if (cmpB === selected || !rows.some((r) => r.id === cmpB)) cmpB = null;
+  for (const id of [...checked]) if (!rows.some((r) => r.id === id)) checked.delete(id);
   const pick = (id) => { selected = id; if (cmpB === id) cmpB = null; loadSessions(); };
+  // Toolbar: select all, delete the ticked sessions (two clicks, no dialog).
+  const all = el("input", { type: "checkbox", "aria-label": "Select all sessions", checked: checked.size === rows.length });
+  all.indeterminate = checked.size > 0 && checked.size < rows.length;
+  all.addEventListener("change", () => { if (all.checked) rows.forEach((r) => checked.add(r.id)); else checked.clear(); loadSessions(); });
+  let armed = false;
+  const del = el("button", { class: "btn small danger", disabled: checked.size === 0 }, checked.size ? `Delete ${checked.size}` : "Delete");
+  del.addEventListener("click", async () => {
+    if (!armed) { armed = true; del.textContent = `Click again to delete ${checked.size}`; setTimeout(() => { armed = false; del.textContent = `Delete ${checked.size}`; }, 3000); return; }
+    for (const id of checked) await invoke("delete_session", { id });
+    if (checked.has(selected)) selected = null;
+    if (checked.has(cmpB)) cmpB = null;
+    checked.clear();
+    loadSessions();
+  });
   list.replaceChildren(
-    el("div", { class: "hint muted" }, "Click a session to see it. Tick Compare on another to see both."),
+    el("div", { class: "listbar" }, el("label", { class: "selall" }, all, checked.size ? `${checked.size} selected` : "Select all"), del),
     ...rows.map((r) => {
       const isA = r.id === selected, isB = r.id === cmpB;
-      const tick = isA && !cmpB ? null : el("label", { class: "cmp-tick" + (isB ? " on" : ""), title: isA ? "This is A" : "Compare with the selected session",
-          onclick: (e) => e.stopPropagation() },
-        el("input", { type: "checkbox", checked: isB, disabled: isA, "aria-label": `Compare ${r.label || "Other"} with the selected session`,
-          onchange: (e) => { cmpB = e.target.checked ? r.id : null; loadSessions(); } }),
-        isA ? (cmpB ? el("span", { class: "ab a" }, "A") : null) : isB ? el("span", { class: "ab b" }, "B") : "Compare");
+      const box = el("input", { type: "checkbox", class: "pick", checked: checked.has(r.id), "aria-label": `Select ${r.label || "Other"}`,
+        onclick: (e) => e.stopPropagation(),
+        onchange: (e) => { if (e.target.checked) checked.add(r.id); else checked.delete(r.id); loadSessions(); } });
+      const cmp = isA
+        ? (cmpB ? el("span", { class: "ab a", title: "Compared as A" }, "A") : null)
+        : el("button", { class: "btn small cmp" + (isB ? " on" : ""), "aria-pressed": String(isB),
+            title: isB ? "Stop comparing" : "Compare with the open session",
+            onclick: (e) => { e.stopPropagation(); cmpB = isB ? null : r.id; loadSessions(); } },
+            isB ? el("span", { class: "ab b" }, "B") : null, isB ? "Comparing" : "Compare");
       return el("div", {
           class: "item" + (isA ? " sel" : "") + (isB ? " selb" : ""), role: "option", tabindex: 0, "aria-selected": String(isA),
           onclick: () => pick(r.id),
           onkeydown: (e) => { if (e.key === "Enter") pick(r.id); },
         },
+        box,
         el("span", { class: "t" }, r.label || "Other"), el("span", { class: "num", style: "font-weight:600" }, fmt(r.avgDps) + " DPS"),
         el("span", { class: "d" }, `${when(r.startedAtMs)} · ${clock(r.durationS)}${flags(r) ? " · " + flags(r) : ""}`), bigEl(r.total, { class: "d num" }),
-        tick);
+        el("span", { class: "acts" }, cmp));
     }));
   try {
     if (cmpB) await loadCompare(selected, cmpB);
