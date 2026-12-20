@@ -55,6 +55,10 @@ pub struct MarkerSpec {
     /// (Pit, Tower, Echoing Hatred). Off for the training grounds.
     #[serde(default = "yes")]
     pub whole_run: bool,
+    /// Not an activity: when this shows (the tracker's "Dungeon cleared"),
+    /// the current whole run is over and its session ends right away.
+    #[serde(default)]
+    pub ends_run: bool,
 }
 
 fn yes() -> bool {
@@ -394,6 +398,7 @@ impl ActivityDetector {
         self.markers
             .iter()
             .enumerate()
+            .filter(|(_, m)| !m.spec.ends_run)
             .map(|(i, m)| {
                 (
                     m,
@@ -406,6 +411,15 @@ impl ActivityDetector {
             })
             .filter(|(m, s)| *s >= m.spec.threshold)
             .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// True when a run-end marker ("Dungeon cleared") shows. Searched on
+    /// every call, since it matters only while a run is held.
+    pub fn run_ended(&self, frame: &Frame) -> bool {
+        self.markers
+            .iter()
+            .filter(|m| m.spec.ends_run)
+            .any(|m| m.score(frame) >= m.spec.threshold)
     }
 
     /// Full search for every marker (tests, one-off screenshots).
@@ -432,6 +446,7 @@ pub fn teach(frame: &Frame, name: &str, roi: [f32; 4], anchor: Anchor, dir: &Pat
             region: default_region(),
             scales: default_scales(),
             whole_run: true,
+            ends_run: false,
         },
         dir,
     )

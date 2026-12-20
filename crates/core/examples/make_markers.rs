@@ -14,6 +14,15 @@ fn main() {
     // (name, screenshot, roi, search, whole_run): screen heights from the right edge.
     #[allow(clippy::type_complexity)]
     let specs: &[(&str, &str, [f32; 4], [f32; 2], bool)] = &[
+        // Tracker line under the run's title once the boss is down
+        // ("Dungeon cleared" plus the green tick). Ends the run's session.
+        (
+            "Dungeon cleared",
+            "pit_cleared.png",
+            [0.0174, 0.339, 0.156, 0.022],
+            [0.029, 0.09],
+            false,
+        ),
         // Tracker title with its icon; the block moves down when a difficulty line shows.
         (
             "Pit",
@@ -59,11 +68,13 @@ fn main() {
                     "Pit" => 0.66,
                     "Tower" => 0.66,
                     "Echoing Hatred" => 0.58,
+                    "Dungeon cleared" => 0.66,
                     _ => 0.68,
                 },
                 region: [0.5, 0.0, 0.5, 0.6],
                 scales: [0.6, 1.6],
                 whole_run: *whole_run,
+                ends_run: *name == "Dungeon cleared",
             },
             out,
         )
@@ -80,6 +91,9 @@ fn main() {
         "multi.png",
         "elite.png",
         "nmd.png",
+        "pit_cleared.png",
+        "pit_cleared2.png",
+        "pit_run150.png",
     ] {
         let full = load(&shots.join(shot));
         for (tag, f) in variants(&full) {
@@ -91,8 +105,9 @@ fn main() {
                 .iter()
                 .map(|m| format!("{}={:.2}", m.spec.name, m.score(&f.view())))
                 .collect();
+            let cleared = det.run_ended(&f.view());
             println!(
-                "{shot:16} {tag:10} -> {:?} {ms:.0}ms  [{}]",
+                "{shot:16} {tag:10} -> {:?} cleared={cleared} {ms:.0}ms  [{}]",
                 found,
                 scores.join(" ")
             );

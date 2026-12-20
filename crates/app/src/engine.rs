@@ -15,8 +15,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
 /// How long a run (Pit, Tower, Echoing Hatred) stays one session after its
-/// tracker was last seen. Covers menus, the map and loading screens.
-const RUN_GRACE: Duration = Duration::from_secs(30);
+/// tracker was last seen. Covers a quick look at the inventory or the map,
+/// which hide the tracker; after that the run counts as aborted and its
+/// session ends.
+const RUN_GRACE: Duration = Duration::from_secs(5);
 
 pub enum Cmd {
     EndFight,
@@ -172,13 +174,34 @@ impl Source for Live {
     }
 }
 
+/// Capture index in use, or -1 when not capturing a screen (for the UI).
+pub static CAPTURE_OUTPUT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// The monitor to capture: the one Diablo IV is on (auto), else the chosen
+/// one. Auto falls back to the primary monitor until the game is seen.
+#[cfg(windows)]
+fn wanted_output(settings: &Settings) -> u32 {
+    use d4dps_core::capture_win::{list_outputs, output_at};
+    if !settings.monitor_auto {
+        return settings.monitor;
+    }
+    crate::overlay::game_center()
+        .and_then(|(x, y)| output_at(x, y))
+        .or_else(|| list_outputs().into_iter().find(|o| o.primary).map(|o| o.index))
+        .unwrap_or(0)
+}
+
 fn open_source(settings: &Settings, roi: [f32; 4]) -> anyhow::Result<Box<dyn Source>> {
+    use std::sync::atomic::Ordering;
+    CAPTURE_OUTPUT.store(-1, Ordering::Relaxed);
     if let Some(r) = open_replay() {
         return Ok(r);
     }
     #[cfg(windows)]
     {
-        let cap = d4dps_core::capture_win::DesktopDuplication::new(settings.monitor, Some(roi))?;
+        let idx = wanted_output(settings);
+        let cap = d4dps_core::capture_win::DesktopDuplication::new(idx, Some(roi))?;
+        CAPTURE_OUTPUT.store(idx as i32, Ordering::Relaxed);
         Ok(Box::new(Live { cap }))
     }
     #[cfg(not(windows))]
@@ -277,6 +300,9 @@ fn run(
         // screens hide the tracker for a while without ending the run.
         let mut seen_overflows = 0u64;
         let mut run: Option<(String, Instant)> = None;
+        // The run whose "Dungeon cleared" was already handled, so the session
+        // is not ended again while the cleared tracker stays on screen.
+        let mut cleared_run: Option<String> = None;
         let mut activity_votes: std::collections::HashMap<String, u32> = Default::default();
         let mut last_full_req = Instant::now();
         let mut teach: Option<String> = None;
@@ -326,11 +352,23 @@ fn run(
             if last_full_req.elapsed() >= Duration::from_secs(1) {
                 last_full_req = Instant::now();
                 source.request_full();
+                // Auto monitor: Diablo IV moved to another screen.
+                #[cfg(windows)]
+                {
+                    let cur = CAPTURE_OUTPUT.load(std::sync::atomic::Ordering::Relaxed);
+                    if settings.monitor_auto && cur >= 0 && wanted_output(&settings) as i32 != cur {
+                        if let Some(rec) = recorder.finish() {
+                            let _ = save(&mut store, rec.clone(), &mut activity_votes);
+                        }
+                        continue 'outer;
+                    }
+                }
             }
             let mut events = Vec::new();
             let mut full_frame_seen = false;
             let mut new_overflows = 0u64;
             let mut hold_next: Option<bool> = None;
+            let mut cleared_now = false;
             let mut taught: Option<Result<String, String>> = None;
             let got = source.next(&mut |frame: &OwnedFrame, full: bool| {
                 full_frame_seen = full;
@@ -359,9 +397,10 @@ fn run(
             let _ = full_frame_seen;
             while let Ok(r) = act.rx.try_recv() {
                 match r {
-                    ActResult::Detected(found) => {
+                    ActResult::Detected(found, cleared) => {
                         hold_next = Some(found.as_ref().is_some_and(|f| f.1));
                         activity = found.map(|f| f.0);
+                        cleared_now = cleared;
                     }
                     ActResult::Taught(t) => taught = Some(t),
                 }
@@ -369,20 +408,45 @@ fn run(
             if let Some(h) = hold_next {
                 let now = Instant::now();
                 if h && let Some(name) = activity.clone() {
-                    // A different run (Pit -> Tower) ends the current one.
-                    if let Some((prev, _)) = &run
-                        && *prev != name
-                        && let Some(rec) = recorder.finish()
-                    {
-                        last_saved =
-                            save(&mut store, rec.clone(), &mut activity_votes).or(last_saved);
+                    if cleared_now {
+                        // Run complete: its session ends now, not after the
+                        // looting and glyph upgrades that follow.
+                        if cleared_run.as_deref() != Some(name.as_str()) {
+                            if let Some(rec) = recorder.finish() {
+                                last_saved = save(&mut store, rec.clone(), &mut activity_votes)
+                                    .or(last_saved);
+                                record_hit = record_hit.max(rec.summary.biggest_hit as f64);
+                            }
+                            cleared_run = Some(name);
+                        }
+                        run = None;
+                    } else {
+                        cleared_run = None;
+                        // A different run (Pit -> Tower) ends the current one.
+                        if let Some((prev, _)) = &run
+                            && *prev != name
+                            && let Some(rec) = recorder.finish()
+                        {
+                            last_saved =
+                                save(&mut store, rec.clone(), &mut activity_votes).or(last_saved);
+                        }
+                        run = Some((name, now));
                     }
-                    run = Some((name, now));
                 } else if run
                     .as_ref()
                     .is_some_and(|(_, seen)| now.duration_since(*seen) > RUN_GRACE)
                 {
+                    // Tracker gone: the run was left or aborted. End its
+                    // session now rather than after the idle cutoff.
                     run = None;
+                    cleared_run = None;
+                    if let Some(rec) = recorder.finish() {
+                        last_saved =
+                            save(&mut store, rec.clone(), &mut activity_votes).or(last_saved);
+                        record_hit = record_hit.max(rec.summary.biggest_hit as f64);
+                    }
+                } else if !h {
+                    cleared_run = None;
                 }
                 recorder.hold = run.is_some();
             }
@@ -541,8 +605,9 @@ struct ActJob {
 }
 
 enum ActResult {
-    /// (activity name, whole run) or nothing recognized.
-    Detected(Option<(String, bool)>),
+    /// (activity name, whole run) or nothing recognized, and whether a
+    /// run-end marker ("Dungeon cleared") shows.
+    Detected(Option<(String, bool)>, bool),
     Taught(Result<String, String>),
 }
 
@@ -579,7 +644,9 @@ impl ActivityWorker {
                     let found = det
                         .detect_marker(&view)
                         .map(|(m, _)| (m.spec.name.clone(), m.spec.whole_run));
-                    let _ = out.send(ActResult::Detected(found));
+                    // Only worth the search while a run's tracker shows.
+                    let cleared = found.as_ref().is_some_and(|f| f.1) && det.run_ended(&view);
+                    let _ = out.send(ActResult::Detected(found, cleared));
                     b.store(false, std::sync::atomic::Ordering::Relaxed);
                 }
             })
