@@ -57,7 +57,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBDRDE0MjhDN0E3NTg4MkMKUldRc2lIVjZqRUxSREVJdy9ZWFVCMlZDcEF2cXR3bTNlU3lrSHAzcmZFOVdITjg0eFJRS3JXa2EK",
       "endpoints": [
         "https://github.com/marsderp/packages/releases/download/d4dps-latest/latest.json"
       ],
