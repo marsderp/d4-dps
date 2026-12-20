@@ -11,7 +11,7 @@ macro_rules! files {
 }
 
 const MARKERS: &[(&str, &[u8])] = files!("markers": "Echoing_Hatred.json", "Echoing_Hatred.png", "Pit.json", "Pit.png", "Tower.json", "Tower.png", "Training_Grounds.json", "Training_Grounds.png");
-const TEMPLATES: &[(&str, &[u8])] = files!("templates": "0.png", "0@1.png", "0@2.png", "1.png", "1@1.png", "1@2.png", "1@3.png", "1@4.png", "2.png", "2@1.png", "2@2.png", "2@3.png", "3.png", "4.png", "4@1.png", "4@2.png", "5.png", "6.png", "6@1.png", "6@2.png", "7.png", "7@1.png", "8.png", "8@1.png", "8@2.png", "9.png", "9@1.png", "9@2.png", "B.png", "B@1.png", "B@2.png", "B@3.png", "M.png", "k_lower.png");
+const TEMPLATES: &[(&str, &[u8])] = files!("templates": "0.png", "0@1.png", "0@2.png", "1.png", "1@1.png", "1@2.png", "1@3.png", "1@4.png", "2.png", "2@1.png", "2@2.png", "2@3.png", "3.png", "4.png", "4@1.png", "4@2.png", "5.png", "6.png", "6@1.png", "6@2.png", "7.png", "7@1.png", "8.png", "8@1.png", "8@2.png", "9.png", "9@1.png", "9@2.png", "B.png", "B@1.png", "B@2.png", "B@3.png", "K.png", "M.png", "T.png", "T@1.png", "k_lower.png");
 
 /// Copy bundled files into `config_dir`. A bundled file is (re)written when
 /// it is missing, or when it still matches what an older version shipped

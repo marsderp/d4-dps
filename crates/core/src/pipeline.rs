@@ -36,6 +36,9 @@ pub struct Pipeline {
     pub meter: DpsMeter,
     pub events: Vec<DamageEvent>,
     pub times: StageTimes,
+    /// Overflow displays ("-9,223,372,036,854,775,808") read so far; they
+    /// are never added to any total.
+    pub overflows_seen: u64,
 }
 
 impl Pipeline {
@@ -56,6 +59,7 @@ impl Pipeline {
             detections: Vec::new(),
             events: Vec::new(),
             times: StageTimes::default(),
+            overflows_seen: 0,
         }
     }
 
@@ -99,6 +103,11 @@ impl Pipeline {
         self.events.clear();
         self.tracker
             .update(frame.t_ms, &self.detections, &mut self.events);
+        // Overflow sentinels never count; keep how many were seen.
+        let before = self.events.len();
+        self.events
+            .retain(|e| e.class != crate::ocr::OVERFLOW_CLASS);
+        self.overflows_seen += (before - self.events.len()) as u64;
         for e in &self.events {
             self.meter.push(e);
         }

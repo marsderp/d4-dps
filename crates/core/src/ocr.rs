@@ -4,6 +4,11 @@ use crate::cc::{Component, Components};
 use crate::glyph::{GlyphSet, normalize};
 use crate::parse::parse_damage;
 
+/// Class id for the game's overflow display: a long integer with no suffix,
+/// such as "-9,223,372,036,854,775,808" (i64::MIN). It is tracked so it is
+/// read once, then kept out of every total.
+pub const OVERFLOW_CLASS: u8 = 0x7f;
+
 #[derive(Clone, Debug)]
 pub struct Detection {
     pub text: String,
@@ -112,14 +117,18 @@ pub fn recognize(
         // where a gap is clearly wider than the rest (glyph spacing is even
         // within one number).
         group.sort_by_key(|&i| cs[i].x0);
-        // A gap holding a decimal point is measured without the point.
+        // A gap holding a '.' or ',' is measured without it.
         let gaps: Vec<i64> = group
             .windows(2)
             .map(|w| {
                 let (a, b) = (&cs[w[0]], &cs[w[1]]);
                 let raw = b.x0 as i64 - a.x1 as i64;
                 let dot = cs.iter().find(|c| {
-                    c.class == class && (c.h() as f32) < gh * 0.35 && c.x0 > a.x1 && c.x1 < b.x0
+                    c.class == class
+                        && (c.h() as f32) < gh * 0.45
+                        && (c.w() as f32) <= gh * 0.35
+                        && c.x0 + 1 >= a.x1
+                        && c.x1 <= b.x0 + 1
                 });
                 match dot {
                     Some(d) => (raw - d.w() as i64) / 2,
@@ -176,7 +185,8 @@ fn read_group(
         }
         let h = c.h() as f32;
         let w = c.w() as f32;
-        if !(h < line_h * 0.35
+        // Commas in the large crit font reach about 0.4 of the line height.
+        if !(h < line_h * 0.45
             && w <= line_h * 0.35
             && w >= min_dot
             && h >= min_dot
@@ -247,7 +257,29 @@ fn read_group(
     if text.len() < p.min_chars {
         return;
     }
-    if p.require_suffix && !text.ends_with(['k', 'K', 'M', 'B', 'T', 'Q']) {
+    let has_suffix = text.ends_with(['k', 'K', 'M', 'B', 'T', 'Q']);
+    let digits = text.chars().filter(|c| c.is_ascii_digit()).count();
+    // The game's 64-bit overflow ("-9,223,372,036,854,775,808"): 19 digits
+    // at the i64 limit, no suffix. With abbreviated numbers on, any 16+
+    // digit plain number is that bug (real hits use a suffix by then).
+    let at_limit = !has_suffix
+        && digits >= 19
+        && parse_damage(&text).is_some_and(|v| v >= 9_223_372_036_854_775_000);
+    if at_limit || (!has_suffix && p.require_suffix && digits >= 16) {
+        // Report it as a sentinel worth 0: read once, never added.
+        out.push(Detection {
+            text: text.clone(),
+            value: 0,
+            class: OVERFLOW_CLASS,
+            x0: (gx0 + offset.0) as f32,
+            y0: (gy0 + offset.1) as f32,
+            x1: (gx1 + offset.0) as f32,
+            y1: (gy1 + offset.1) as f32,
+            score: dist_sum / group.len() as f32,
+        });
+        return;
+    }
+    if p.require_suffix && !has_suffix {
         return;
     }
     if let Some(value) = parse_damage(&text) {

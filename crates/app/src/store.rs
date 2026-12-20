@@ -26,6 +26,10 @@ pub struct SessionRow {
     pub biggest_hit: String,
     pub biggest_hit_f: f64,
     pub label: String,
+    /// Overflow displays seen (not counted).
+    pub overflow_hits: i64,
+    /// Biggest hit is far above the median hit (informational).
+    pub outlier: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -81,7 +85,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     biggest_hit TEXT NOT NULL,
     biggest_hit_f REAL NOT NULL,
     label TEXT NOT NULL DEFAULT '',
-    timeline TEXT NOT NULL
+    timeline TEXT NOT NULL,
+    overflow_hits INTEGER NOT NULL DEFAULT 0,
+    outlier INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS hits (
     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -94,7 +100,7 @@ CREATE INDEX IF NOT EXISTS hits_value ON hits(value_f DESC);
 CREATE INDEX IF NOT EXISTS hits_session ON hits(session_id);
 ";
 
-const COLS: &str = "id, started_at, duration_s, total, total_f, hits, avg_dps, peak_dps, biggest_hit, biggest_hit_f, label";
+const COLS: &str = "id, started_at, duration_s, total, total_f, hits, avg_dps, peak_dps, biggest_hit, biggest_hit_f, label, overflow_hits, outlier";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<SessionRow> {
     Ok(SessionRow {
@@ -109,6 +115,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<SessionRow> {
         biggest_hit: r.get(8)?,
         biggest_hit_f: r.get(9)?,
         label: r.get(10)?,
+        overflow_hits: r.get(11)?,
+        outlier: r.get(12)?,
     })
 }
 
@@ -134,8 +142,8 @@ impl Store {
         )?;
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO sessions (started_at, duration_s, total, total_f, hits, avg_dps, peak_dps, biggest_hit, biggest_hit_f, label, timeline)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT INTO sessions (started_at, duration_s, total, total_f, hits, avg_dps, peak_dps, biggest_hit, biggest_hit_f, label, timeline, overflow_hits, outlier)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 s.started_at_ms,
                 s.duration_s,
@@ -147,7 +155,9 @@ impl Store {
                 s.biggest_hit.to_string(),
                 s.biggest_hit as f64,
                 s.label,
-                timeline
+                timeline,
+                s.overflow_hits as i64,
+                s.outlier
             ],
         )?;
         let id = tx.last_insert_rowid();

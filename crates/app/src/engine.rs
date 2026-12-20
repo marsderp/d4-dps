@@ -275,6 +275,7 @@ fn run(
         let mut activity: Option<String> = None;
         // Last whole-run activity seen and when: menus, the map and loading
         // screens hide the tracker for a while without ending the run.
+        let mut seen_overflows = 0u64;
         let mut run: Option<(String, Instant)> = None;
         let mut activity_votes: std::collections::HashMap<String, u32> = Default::default();
         let mut last_full_req = Instant::now();
@@ -328,6 +329,7 @@ fn run(
             }
             let mut events = Vec::new();
             let mut full_frame_seen = false;
+            let mut new_overflows = 0u64;
             let mut hold_next: Option<bool> = None;
             let mut taught: Option<Result<String, String>> = None;
             let got = source.next(&mut |frame: &OwnedFrame, full: bool| {
@@ -351,6 +353,8 @@ fn run(
                 pipe.process(&frame.view());
                 frame_ms_avg = frame_ms_avg * 0.95 + t0.elapsed().as_secs_f64() * 1000.0 * 0.05;
                 events = pipe.events.clone();
+                new_overflows = pipe.overflows_seen - seen_overflows;
+                seen_overflows = pipe.overflows_seen;
             });
             let _ = full_frame_seen;
             while let Ok(r) = act.rx.try_recv() {
@@ -405,7 +409,12 @@ fn run(
                         }
                     }
                     recent.truncate(10);
-                    if let Some(rec) = recorder.push(&events, now_ms, wall_ms()) {
+                    let finished = recorder.push(&events, now_ms, wall_ms());
+                    recorder.note_overflow(new_overflows);
+                    if new_overflows > 0 {
+                        notice = Some("The game showed an overflowed number (like -9,223,372,036,854,775,808). It was not counted.".into());
+                    }
+                    if let Some(rec) = finished {
                         last_saved =
                             save(&mut store, rec.clone(), &mut activity_votes).or(last_saved);
                         record_hit = record_hit.max(rec.summary.biggest_hit as f64);

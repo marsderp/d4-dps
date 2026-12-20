@@ -66,6 +66,9 @@ pub struct Config {
     /// one, and this drops fragments of partly covered numbers ("2", "112").
     /// Turn off for low-level characters whose hits are below 1000.
     #[serde(default = "yes")]
+    /// true: the game abbreviates damage ("92.4B"), so a number without a
+    /// suffix is a fragment and ignored. false: the game shows full numbers
+    /// ("104,676,656"), read exactly.
     pub require_suffix: bool,
     /// Minimum characters in a reading, suffix and dot included. 3 drops
     /// two-character fragments like "7T" of a covered "2.7T".

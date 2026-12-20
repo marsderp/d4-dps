@@ -35,7 +35,18 @@ pub struct SessionSummary {
     pub peak_dps: f64,
     pub biggest_hit: u128,
     pub label: String,
+    /// Overflow displays seen during the session (not counted in totals).
+    #[serde(default)]
+    pub overflow_hits: u64,
+    /// The biggest hit is at least `OUTLIER_RATIO` times the median hit.
+    /// Informational only: the hit still counts.
+    #[serde(default)]
+    pub outlier: bool,
 }
+
+/// Biggest hit over median hit at which a session is marked as having an
+/// outlier (a bug or an extreme proc), for context in comparisons.
+pub const OUTLIER_RATIO: u128 = 100;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionRecord {
@@ -62,6 +73,7 @@ struct Current {
     last_hit: f64,
     hits: Vec<Hit>,
     total: i128,
+    overflows: u64,
 }
 
 impl SessionRecorder {
@@ -102,6 +114,7 @@ impl SessionRecorder {
                 last_hit: e.t_ms,
                 hits: Vec::new(),
                 total: 0,
+                overflows: 0,
             });
             c.total += e.delta;
             if e.correction {
@@ -121,6 +134,13 @@ impl SessionRecorder {
         finished
     }
 
+    /// Count an overflow display against the current session, if any.
+    pub fn note_overflow(&mut self, n: u64) {
+        if let Some(c) = &mut self.current {
+            c.overflows += n;
+        }
+    }
+
     /// End the current session now (hotkey or app exit).
     pub fn finish(&mut self) -> Option<SessionRecord> {
         let c = self.current.take()?;
@@ -128,12 +148,9 @@ impl SessionRecorder {
         if duration_s < self.min_duration_s || c.hits.is_empty() {
             return None;
         }
-        Some(build_record(
-            c.hits,
-            c.wall_t0_ms,
-            duration_s,
-            self.window_ms,
-        ))
+        let mut rec = build_record(c.hits, c.wall_t0_ms, duration_s, self.window_ms);
+        rec.summary.overflow_hits = c.overflows;
+        Some(rec)
     }
 }
 
@@ -146,6 +163,12 @@ pub fn build_record(
     hits.sort_by(|a, b| a.t_ms.total_cmp(&b.t_ms));
     let total: u128 = hits.iter().map(|h| h.value).sum();
     let biggest = hits.iter().map(|h| h.value).max().unwrap_or(0);
+    let outlier = hits.len() >= 5 && {
+        let mut v: Vec<u128> = hits.iter().map(|h| h.value).collect();
+        v.sort_unstable();
+        let median = v[v.len() / 2].max(1);
+        biggest >= median.saturating_mul(OUTLIER_RATIO)
+    };
     let secs = duration_s.ceil().max(1.0) as u32;
     let mut timeline = Vec::with_capacity(secs as usize + 1);
     let (mut cum, mut i, mut lo, mut win) = (0u128, 0usize, 0usize, 0u128);
@@ -190,6 +213,8 @@ pub fn build_record(
         peak_dps: peak,
         biggest_hit: biggest,
         label: String::new(),
+        overflow_hits: 0,
+        outlier,
     };
     SessionRecord {
         summary,

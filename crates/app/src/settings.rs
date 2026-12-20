@@ -25,6 +25,9 @@ pub struct Settings {
     /// Count white (plain) damage numbers. Off by default: it is unclear
     /// whether they are player damage.
     pub count_white: bool,
+    /// The game shows full damage numbers ("104,676,656") instead of
+    /// abbreviated ones ("104.6M").
+    pub full_numbers: bool,
     /// HUD area saved by "Teach this activity": x is the distance from the
     /// right screen edge, and all values are fractions of the screen height,
     /// so it works on 16:9, 21:9 and 32:9 alike.
@@ -50,6 +53,7 @@ impl Default for Settings {
             minimize_to_tray: true,
             check_updates: true,
             count_white: false,
+            full_numbers: false,
             // The activity tracker under the minimap (measured on 21:9).
             activity_roi: [0.01, 0.23, 0.30, 0.14],
         }
@@ -85,6 +89,7 @@ impl Settings {
         c.session_idle_s = self.session_idle_s;
         c.dps_window_s = self.rolling_window_s;
         c.min_session_s = self.min_session_s;
+        c.require_suffix = !self.full_numbers;
         for cls in c.colors.iter_mut().filter(|k| k.name == "white") {
             cls.count = self.count_white;
         }

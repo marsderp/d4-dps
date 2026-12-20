@@ -125,6 +125,7 @@ fn set_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) 
         || old.rolling_window_s != settings.rolling_window_s
         || old.min_session_s != settings.min_session_s
         || old.count_white != settings.count_white
+        || old.full_numbers != settings.full_numbers
         || old.activity_roi != settings.activity_roi;
     if capture_changed {
         let _ = state

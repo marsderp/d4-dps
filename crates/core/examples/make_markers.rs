@@ -56,7 +56,7 @@ fn main() {
                 // Midway between the lowest true and highest false score
                 // seen on the reference shots and their variants.
                 threshold: match *name {
-                    "Pit" => 0.72,
+                    "Pit" => 0.66,
                     "Tower" => 0.66,
                     "Echoing Hatred" => 0.58,
                     _ => 0.68,

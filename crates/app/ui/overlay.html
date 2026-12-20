@@ -21,9 +21,10 @@
 </div>
 <script>
   const T = window.__TAURI__;
-  const SUF = ["", "K", "M", "B", "T", "Q"];
+  const SUF = ["", "K", "M", "B", "T", "Q", "Qi", "Sx", "Sp"];
   function fmt(x) {
     if (!isFinite(x) || x <= 0) return "0.00";
+    if (x >= 1e27) return x.toExponential(2).replace("+", "");
     let i = 0;
     while (x >= 1000 && i < SUF.length - 1) { x /= 1000; i++; }
     return x.toFixed(2) + (SUF[i] ? " " + SUF[i] : "");

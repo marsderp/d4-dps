@@ -71,7 +71,22 @@ pub fn parse_damage(s: &str) -> Option<u128> {
 
 /// Format like the overlay: "#.## M/B/T/Q" (K below a million, plain below 1000).
 pub fn format_short(v: f64) -> String {
-    const UNITS: [(f64, &str); 5] = [(1e15, "Q"), (1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")];
+    // The game itself writes huge hits as thousands of T ("2,035,702T");
+    // the meter's own display keeps going: Q(uadrillion), Qi(ntillion),
+    // Sx, Sp, then scientific notation.
+    if v >= 1e27 {
+        return format!("{v:.2e}");
+    }
+    const UNITS: [(f64, &str); 8] = [
+        (1e24, "Sp"),
+        (1e21, "Sx"),
+        (1e18, "Qi"),
+        (1e15, "Q"),
+        (1e12, "T"),
+        (1e9, "B"),
+        (1e6, "M"),
+        (1e3, "K"),
+    ];
     for (div, u) in UNITS {
         if v >= div {
             return format!("{:.2}{}", v / div, u);
@@ -94,6 +109,16 @@ mod tests {
         assert_eq!(parse_damage("842"), Some(842));
         assert_eq!(parse_damage("8.452"), Some(8452)); // separator without suffix
         assert_eq!(parse_damage("2,556k"), Some(2_556_000));
+        // Above 999T the game seems to keep T with thousands separators.
+        assert_eq!(parse_damage("1,234T"), Some(1_234_000_000_000_000));
+        assert_eq!(parse_damage("112,542T"), Some(112_542_000_000_000_000));
+        // Bugged and extreme hits, and the full-number display mode.
+        assert_eq!(parse_damage("2,035,702T"), Some(2_035_702_000_000_000_000));
+        assert_eq!(parse_damage("104,676,656"), Some(104_676_656));
+        assert_eq!(
+            parse_damage("9,223,372,036,854,775,808"),
+            Some(9_223_372_036_854_775_808)
+        );
         assert_eq!(parse_damage("3,354M"), Some(3_354_000_000));
         assert_eq!(parse_damage("147B"), Some(147_000_000_000));
         assert_eq!(parse_damage("1,234.5M"), Some(1_234_500_000));
@@ -113,9 +138,11 @@ mod tests {
 
     #[test]
     fn formats() {
+        assert_eq!(format_short(2.035702e18), "2.04Qi");
+        assert_eq!(format_short(1.5e28), "1.50e28");
         assert_eq!(format_short(1_234_567.0), "1.23M");
         assert_eq!(format_short(9.87e15), "9.87Q");
-        assert_eq!(format_short(2.5e18), "2500.00Q");
+        assert_eq!(format_short(2.5e18), "2.50Qi");
         assert_eq!(format_short(512.0), "512");
     }
 }

@@ -7,7 +7,7 @@
     0.03
   ],
   "anchor": "right",
-  "threshold": 0.72,
+  "threshold": 0.66,
   "region": [
     0.5,
     0.0,

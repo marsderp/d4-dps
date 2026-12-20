@@ -49,11 +49,24 @@ The app's UI is plain HTML, CSS and JS in `crates/app/ui`, with no build step.
 
 ## Calibration
 
-The bundled glyph templates (`crates/app/templates`) cover 0-9, B, M and k. They were cut from 3440x1440 screenshots, and extra `<char>@<n>.png` variants come from a 1440p Pit recording. **K, T and Q are still missing**, because neither source showed them, so numbers with those suffixes are skipped for now. To add one from a screenshot or a video frame:
+The bundled glyph templates live in `crates/app/templates` and come from three sources:
+
+- **0-9, B, M and k:** cut from 3440x1440 screenshots, plus `<char>@<n>.png` variants from a 1440p Pit recording.
+- **T:** cut from a screenshot of another player's game ("112,542T", "1,638T").
+- **K:** **provisional and unverified.** It was rendered from FreeSerif, the closest system font to the game's digits, because uppercase K hasn't been seen in game yet (the game writes thousands as "2,556k").
+
+There is no Q template. The game shows huge hits as thousands of T, such as "2,035,702T". To replace or add a template from a screenshot or a video frame:
 
 ```
 d4dps label-glyphs shot.png --box x,y,w,h --text "1.23T" --out templates [--variant]
 ```
+
+Number formats:
+
+- **Abbreviated** (the default): "92.4B", "1,638T", "2,035,702T". Values are exact u128. The meter's own display goes on past T to Q, Qi, Sx and Sp, then switches to scientific notation.
+- **Full numbers** ("104,676,656"): turn on **Settings > Game shows full damage numbers**. Totals are then exact to the last digit.
+- **The game's 64-bit overflow** ("-9,223,372,036,854,775,808") is read as a marker and never added to a total. The session shows "overflow seen". It is only read when its color class is counted, and white is off by default.
+- **Very large real hits** always count. A session whose biggest hit is 100× or more its median hit is marked "outlier hit", for context in comparisons only.
 
 What the Pit recording showed about colors:
 

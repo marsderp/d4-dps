@@ -21,9 +21,10 @@ const svg = (tag, attrs = {}) => {
 };
 
 // ---------- formatting ----------
-const SUF = ["", "K", "M", "B", "T", "Q"];
+const SUF = ["", "K", "M", "B", "T", "Q", "Qi", "Sx", "Sp"];
 function fmt(x, d = 2) {
   if (!isFinite(x) || x <= 0) return "0";
+  if (x >= 1e27) return x.toExponential(2).replace("+", "");
   let i = 0;
   while (x >= 1000 && i < SUF.length - 1) { x /= 1000; i++; }
   return (i === 0 ? Math.round(x).toString() : x.toFixed(d)) + SUF[i];
@@ -153,7 +154,7 @@ async function loadSessions() {
       onkeydown: (e) => { if (e.key === "Enter") { selected = r.id; loadSessions(); } },
     },
     el("span", { class: "t" }, r.label || "Other"), el("span", { class: "num", style: "font-weight:600" }, fmt(r.avgDps) + " DPS"),
-    el("span", { class: "d" }, `${when(r.startedAtMs)} · ${clock(r.durationS)}`), el("span", { class: "d num" }, r.total))));
+    el("span", { class: "d" }, `${when(r.startedAtMs)} · ${clock(r.durationS)}${flags(r) ? " · " + flags(r) : ""}`), el("span", { class: "d num" }, r.total))));
   loadDetail(selected);
 }
 async function loadDetail(id) {
@@ -180,12 +181,21 @@ async function loadDetail(id) {
   box.replaceChildren(
     el("div", { class: "titlerow" }, name, cmp, del),
     el("div", { class: "muted", style: "font-size:12px;margin-top:-10px;padding-left:6px" }, `${when(s.startedAtMs)} · ${clock(s.durationS)}`),
+    notes(s),
     el("div", { class: "grid4" },
       stat("Total damage", s.total, `${s.hits} hits`),
       stat("Average DPS", fmt(s.avgDps), clock(s.durationS)),
       stat("Peak DPS", fmt(s.peakDps), "rolling window"),
       stat("Biggest hit", s.biggestHit, "")),
     el("div", { class: "panel" }, el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px" }, el("h2", { style: "margin:0" }, "Timeline"), seg), chartSvg));
+}
+// Informational flags; nothing is removed from totals.
+const flags = (s) => [s.outlier && "outlier hit", s.overflowHits > 0 && "overflow seen"].filter(Boolean).join(" · ");
+function notes(s) {
+  const out = [];
+  if (s.outlier) out.push(`The biggest hit (${s.biggestHit}) is more than 100× the typical hit. It is counted; keep it in mind when comparing.`);
+  if (s.overflowHits > 0) out.push(`The game showed ${s.overflowHits} overflowed number${s.overflowHits > 1 ? "s" : ""} (like -9,223,372,036,854,775,808). Not counted.`);
+  return out.length ? el("div", { class: "panel", style: "border-color:var(--accent);font-size:13px" }, ...out.map((t) => el("div", {}, t))) : null;
 }
 const stat = (k, v, s) => el("div", { class: "stat" }, el("div", { class: "k" }, k), el("div", { class: "v" }, v), el("div", { class: "s" }, s));
 
@@ -233,7 +243,8 @@ async function loadCompare() {
     row("Total damage", A.totalF, B.totalF, fmt),
     row("Biggest hit", A.biggestHitF, B.biggestHitF, fmt),
     row("Hits", A.hits, B.hits, (x) => String(x)),
-    row("Duration", A.durationS, B.durationS, clock));
+    row("Duration", A.durationS, B.durationS, clock),
+    ...(flags(A) || flags(B) ? [el("tr", {}, el("td", {}, "Notes"), el("td", { class: "muted" }, flags(A) || "–"), el("td", { class: "muted" }, flags(B) || "–"), el("td", {}, ""))] : []));
 }
 $("cmp-a").addEventListener("change", (e) => { cmpA = Number(e.target.value); loadCompare(); });
 $("cmp-b").addEventListener("change", (e) => { cmpB = Number(e.target.value); loadCompare(); });
@@ -272,6 +283,7 @@ const SETTINGS = [
   ["Capture", [
     ["monitor", "Monitor", "Index of the screen Diablo IV runs on (0 = primary).", "int", { min: 0, max: 8 }],
     ["uiScale", "Game UI scale", "Match Diablo IV's UI scale setting. Number size is measured from screen height, so any resolution or aspect ratio works.", "pct", { min: 50, max: 200 }],
+    ["fullNumbers", "Game shows full damage numbers", "Turn on if Diablo IV shows numbers like 104,676,656 instead of 104.6M. Totals are then exact.", "bool"],
     ["countWhite", "Count white numbers", "White numbers may not be your damage. Off by default.", "bool"],
   ]],
   ["Sessions", [
