@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Collects one GitHub Release's .msi into dist/ for the shared publish step
+# Collects one GitHub Release's .msi and portable .exe into dist/ for the shared publish step
 # (the marsderp/packages action). With the signing
 # key it also signs the .msi for the in-app updater, with --app-version so
 # the signature binds the version (requireSignedVersion), and writes
@@ -12,9 +12,12 @@ set -euo pipefail
 
 version=${RELEASE_TAG#v}
 win="D4DPS_${version}_x64_en-US.msi"
+exe="D4DPS_${version}_x64_portable.exe"
 mkdir -p dist
 gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir dist --pattern "$win" --clobber
+gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir dist --pattern "$exe" --clobber
 echo "msi=$win" >> "${GITHUB_OUTPUT:-/dev/null}"
+echo "portable=$exe" >> "${GITHUB_OUTPUT:-/dev/null}"
 
 if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
   echo "::notice::TAURI_SIGNING_PRIVATE_KEY is not set: no update feed, Scoop only."
@@ -34,16 +37,21 @@ if ! printf '%s' "$key" | base64 -d 2>/dev/null | head -n1 | grep -q '^untrusted
 fi
 export TAURI_SIGNING_PRIVATE_KEY=$key
 npx --yes @tauri-apps/cli@2.12.6 signer sign --app-version "$version" "dist/$win" >/dev/null
+npx --yes @tauri-apps/cli@2.12.6 signer sign --app-version "$version" "dist/$exe" >/dev/null
 
 # Bare file names: the publish step turns them into release URLs.
-python3 - "$version" "$win" <<'PY'
+python3 - "$version" "$win" "$exe" <<'PY'
 import json, sys, datetime, pathlib
-version, win = sys.argv[1:]
-entry = {"url": win, "signature": pathlib.Path(f"dist/{win}.sig").read_text().strip()}
+version, win, exe = sys.argv[1:]
+sig = lambda f: pathlib.Path(f"dist/{f}.sig").read_text().strip()
+entry = {"url": win, "signature": sig(win)}
+# The portable exe asks for this key (updater target), installed copies for
+# the two above.
+portable = {"url": exe, "signature": sig(exe)}
 feed = {
     "version": version,
     "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "platforms": {"windows-x86_64": entry, "windows-x86_64-msi": entry},
+    "platforms": {"windows-x86_64": entry, "windows-x86_64-msi": entry, "windows-x86_64-portable": portable},
 }
 pathlib.Path("dist/latest.json").write_text(json.dumps(feed, indent=2) + "\n")
 PY

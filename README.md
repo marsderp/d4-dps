@@ -9,6 +9,7 @@ A DPS meter for Diablo IV that reads only the screen. No memory reading and no i
 - **Records.** Highest hit, peak DPS, best average and most damage, plus the top 10 hits and lifetime totals.
 - **Tray and hotkeys.** F9 shows or hides the window and F10 ends a fight; both are configurable. The app can open on startup, minimize to the tray, and exit from the tray.
 - **Updates.** In-app updates work the same way as in nidi: a minisign-signed `latest.json` on the `d4dps-latest` release of the public `marsderp/packages` repo, plus a manual "Check for updates" in Settings and the tray. Installs go through Scoop.
+- **Portable.** `D4DPS_<version>_x64_portable.exe` runs from any folder without installing. Outside Program Files the app is portable: settings, markers and sessions go to a `data` folder next to the exe (copied once from an earlier installed copy), updates replace the exe in place after the signature check and relaunch it, and "Open on startup" points at wherever the exe is now. It needs the WebView2 Runtime, which Windows 11 and current Windows 10 include.
 
 ## Requirements
 
@@ -98,8 +99,8 @@ To run the app on Windows, go to `crates/app` and run `npx @tauri-apps/cli@2 dev
 These follow nidi's flow:
 
 - `release-please.yml` keeps a release PR open. Merging it tags `vX.Y.Z` and calls `release.yml`.
-- `release.yml` builds the `.msi` on `windows-latest` and attaches it to the release. If Azure Artifact Signing secrets exist, the build is signed with them.
-- `publish-updates.yml` collects the `.msi` (`.github/scripts/prepare-release.sh`), signs it for the updater when the key exists and writes `latest.json`, then runs the shared action `marsderp/packages@main` in the same job. That step puts the `.msi` on the `d4dps-v<version>` release of `marsderp/packages`, points `bucket/d4dps.json` in `marsderp/scoop-bucket` at it, and replaces `latest.json` on the `d4dps-latest` release last. The full scheme, shared by all marsderp apps, is in the `marsderp/packages` README.
+- `release.yml` builds the `.msi` on `windows-latest` and attaches it and the portable exe (the same `d4dps-app.exe` the .msi installs) to the release. If Azure Artifact Signing secrets exist, the build is signed with them.
+- `publish-updates.yml` collects the `.msi` and portable exe (`.github/scripts/prepare-release.sh`), signs both for the updater when the key exists and writes `latest.json` (the portable exe is the `windows-x86_64-portable` platform), then runs the shared action `marsderp/packages@main` in the same job. That step puts the `.msi` on the `d4dps-v<version>` release of `marsderp/packages`, points `bucket/d4dps.json` in `marsderp/scoop-bucket` at it, and replaces `latest.json` on the `d4dps-latest` release last. The full scheme, shared by all marsderp apps, is in the `marsderp/packages` README.
 
 Install: `scoop bucket add marsderp https://github.com/marsderp/scoop-bucket`, then `scoop install marsderp/d4dps`.
 

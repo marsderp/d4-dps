@@ -85,25 +85,30 @@ jobs:
             echo "No Azure signing secrets: unsigned build."
             npx --yes @tauri-apps/cli@2.12.6 build --bundles msi
           fi
-      - name: Collect installer
+      # The portable build is the same exe the .msi installs.
+      - name: Collect installer and portable exe
         id: pkg
         shell: bash
         run: |
           f=$(ls target/release/bundle/msi/*.msi)
           echo "file=$f" >> "$GITHUB_OUTPUT"
+          v=${RELEASE_TAG#v}; v=${v:-dev}
+          p="target/release/D4DPS_${v}_x64_portable.exe"
+          cp target/release/d4dps-app.exe "$p"
+          echo "portable=$p" >> "$GITHUB_OUTPUT"
       # Convenience copy only; the release gets the file below. Non-fatal,
       # because the account's artifact quota can be full.
       - uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
-          path: ${{ steps.pkg.outputs.file }}
+          path: ${{ steps.pkg.outputs.portable }}
           archive: false
           retention-days: 7
           if-no-files-found: error
       - name: Attach to release
         if: env.RELEASE_TAG != ''
         shell: bash
-        run: gh release upload "$RELEASE_TAG" "${{ steps.pkg.outputs.file }}" --repo "$GITHUB_REPOSITORY" --clobber
+        run: gh release upload "$RELEASE_TAG" "${{ steps.pkg.outputs.file }}" "${{ steps.pkg.outputs.portable }}" --repo "$GITHUB_REPOSITORY" --clobber
 
   updates:
     needs: windows

@@ -5,6 +5,7 @@
 mod assets;
 mod engine;
 mod overlay;
+mod portable;
 mod settings;
 mod store;
 mod tray;
@@ -194,7 +195,12 @@ fn get_default_settings() -> Settings {
 
 #[tauri::command]
 fn app_version(app: AppHandle) -> String {
-    app.package_info().version.to_string()
+    let v = app.package_info().version.to_string();
+    if portable::is_portable() {
+        format!("{v} (portable)")
+    } else {
+        v
+    }
 }
 
 pub fn toggle_main(app: &AppHandle) {
@@ -244,7 +250,9 @@ fn register_hotkeys(app: &AppHandle, s: &Settings) -> CmdResult<()> {
 fn apply_autostart(app: &AppHandle, on: bool) -> CmdResult<()> {
     let al = app.autolaunch();
     let enabled = al.is_enabled().unwrap_or(false);
-    if on && !enabled {
+    if on {
+        // Always rewritten, so a portable exe that moved (or a Scoop
+        // update) still starts from where it is now.
         al.enable().map_err(err)?;
     } else if !on && enabled {
         al.disable().map_err(err)?;
@@ -254,8 +262,9 @@ fn apply_autostart(app: &AppHandle, on: bool) -> CmdResult<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    portable::on_start();
     let launched_minimized = std::env::args().any(|a| a == "--minimized");
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app)
         }))
@@ -302,8 +311,14 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
-            let config_dir = app.path().app_config_dir()?;
-            let data_dir = app.path().app_data_dir()?;
+            let (config_dir, data_dir) = match portable::data_dir() {
+                Some(d) => {
+                    let from = [app.path().app_config_dir()?, app.path().app_data_dir()?];
+                    portable::migrate(&from, d);
+                    (d.to_path_buf(), d.to_path_buf())
+                }
+                None => (app.path().app_config_dir()?, app.path().app_data_dir()?),
+            };
             std::fs::create_dir_all(&config_dir)?;
             assets::install(&config_dir);
             let settings = Settings::load(&config_dir);
@@ -359,15 +374,21 @@ pub fn run() {
                 _ => {}
             }
         })
-        .build(tauri::generate_context!())
-        .expect("error while building the app")
-        .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                // Save a fight in progress before quitting.
-                if let Some(st) = app.try_state::<AppState>() {
-                    let _ = st.engine.tx.send(Cmd::EndFight);
-                    std::thread::sleep(std::time::Duration::from_millis(150));
-                }
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(a) => a,
+        Err(e) => {
+            portable::startup_failed(&e.to_string());
+            return;
+        }
+    };
+    app.run(|app, event| {
+        if let tauri::RunEvent::ExitRequested { .. } = event {
+            // Save a fight in progress before quitting.
+            if let Some(st) = app.try_state::<AppState>() {
+                let _ = st.engine.tx.send(Cmd::EndFight);
+                std::thread::sleep(std::time::Duration::from_millis(150));
             }
-        });
+        }
+    });
 }

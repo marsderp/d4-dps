@@ -15,6 +15,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 const FIRST_CHECK: Duration = Duration::from_secs(60);
+/// latest.json platform key of the portable exe.
+const PORTABLE_TARGET: &str = "windows-x86_64-portable";
 const RECHECK: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Default)]
@@ -75,13 +77,16 @@ async fn check(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
         return Err("This build has no update key, so it can't update itself.".into());
     }
     let app2 = app.clone();
-    let updater = app
+    let mut builder = app
         .updater_builder()
         // The plugin exits the process to run the Windows installer, which
         // skips RunEvent::Exit.
-        .on_before_exit(move || shutdown(&app2))
-        .build()
-        .map_err(|e| describe(&e))?;
+        .on_before_exit(move || shutdown(&app2));
+    if crate::portable::is_portable() {
+        // The bare exe, not the installer.
+        builder = builder.target(PORTABLE_TARGET);
+    }
+    let updater = builder.build().map_err(|e| describe(&e))?;
     let found = updater.check().await.map_err(|e| describe(&e))?;
     let info = found.as_ref().map(|u| UpdateInfo {
         version: u.version.clone(),
@@ -111,6 +116,25 @@ pub async fn update_install(app: AppHandle, pending: State<'_, Pending>) -> Resu
         .ok_or("No update found. Check again.")?;
     let mut done = 0u64;
     let emitter = app.clone();
+    if crate::portable::is_portable() {
+        // download() checks the signature before returning the bytes.
+        let bytes = update
+            .download(
+                move |chunk, total| {
+                    done += chunk as u64;
+                    let _ = emitter.emit("update-progress", Progress { done, total });
+                },
+                || {},
+            )
+            .await
+            .map_err(|e| describe(&e))?;
+        shutdown(&app);
+        let exe = crate::portable::replace_exe(&bytes)
+            .map_err(|e| format!("Could not replace the app file: {e}"))?;
+        crate::portable::spawn_new(&exe).map_err(|e| format!("Could not restart: {e}"))?;
+        app.exit(0);
+        return Ok(());
+    }
     update
         .download_and_install(
             move |chunk, total| {

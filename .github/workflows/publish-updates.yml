@@ -1,7 +1,7 @@
 name: Publish updates
 
 # Publishes one GitHub Release through the shared marsderp release step
-# (marsderp/packages): the .msi goes to the packages repo's Releases, the
+# (marsderp/packages): the .msi and the portable .exe go to the packages repo's Releases, the
 # Scoop manifest (marsderp/scoop-bucket, bucket/d4dps.json) moves to it, and
 # with the signing key the in-app update feed does too. Called by
 # release.yml; run it by hand with a tag to republish without rebuilding.
