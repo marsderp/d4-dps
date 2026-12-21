@@ -64,7 +64,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      # Azure Artifact Signing when its secrets exist (same as nidi);
+      # Azure Artifact Signing when its secrets exist;
       # otherwise unsigned.
       - name: Build
         shell: bash

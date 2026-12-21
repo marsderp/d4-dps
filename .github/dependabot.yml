@@ -1,10 +1,9 @@
-# Weekly dependency PRs, Monday 09:00 Singapore time (same as nidi). Minor
+# Weekly dependency PRs, Monday 09:00 Singapore time. Minor
 # and patch updates arrive as one PR per ecosystem; a major update gets its
-# own PR, because those can need code changes. Nothing merges by itself.
+# own PR, because those can need code changes. A weekly scheduled Claude
+# check merges green PRs and fixes the rest on claude/deps-* branches.
 # Cargo PRs use fix(deps), so release-please cuts a release for them (chore
 # commits never start one); Actions updates stay chore(ci).
-# A weekly scheduled Claude check (Mon 11:13 SGT) lists simple PRs and fixes
-# the ones that need code changes on claude/deps-* branches.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -19,7 +18,7 @@ updates:
       prefix: "fix(deps)"
     # The windows crate stays on the version tauri pulls in (via wry and
     # webview2-com), so the app links one copy instead of two. It moves with
-    # Tauri, as in nidi.
+    # Tauri.
     ignore:
       - dependency-name: "windows"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
