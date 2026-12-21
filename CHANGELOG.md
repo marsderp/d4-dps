@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/marsderp/d4-dps/compare/v0.9.0...v0.9.1) (2026-12-21)
+
+
+### Bug fixes
+
+* **ui:** thin dark scrollbars without arrow buttons ([807cfc3](https://github.com/marsderp/d4-dps/commit/807cfc3c834adad94751394cd91956e31b8b5b82))
+
 ## [0.9.0](https://github.com/marsderp/d4-dps/compare/v0.8.0...v0.9.0) (2026-12-20)
 
 
