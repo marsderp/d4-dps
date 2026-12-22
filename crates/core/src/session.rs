@@ -68,6 +68,8 @@ pub enum Phase {
     Walk,
     /// Loading screen.
     Load,
+    /// From a death until the HUD is back.
+    Dead,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -155,6 +157,9 @@ struct RunLog {
     boss: Option<f64>,
     loads: Vec<(f64, f64)>,
     load_start: Option<f64>,
+    /// Deaths until the HUD came back.
+    downs: Vec<(f64, f64)>,
+    down_start: Option<f64>,
 }
 
 struct Current {
@@ -255,9 +260,19 @@ impl SessionRecorder {
         }
     }
 
-    /// The life globe was read this frame, with these events (if any).
+    /// The life globe was read at `now_ms` (`visible`), or there are events.
     /// Outside a session they are not kept.
-    pub fn vitals(&mut self, events: &[VitalEvent]) {
+    pub fn vitals(&mut self, now_ms: f64, visible: bool, events: &[VitalEvent]) {
+        if self.run.active {
+            for e in events {
+                if let VitalEvent::Death { t_ms } = *e {
+                    self.run.down_start = Some(t_ms);
+                }
+            }
+            if visible && let Some(s) = self.run.down_start.take() {
+                self.run.downs.push((s, now_ms));
+            }
+        }
         let Some(c) = &mut self.current else {
             return;
         };
@@ -385,14 +400,17 @@ impl RunLog {
     fn describe(&self, rec: &mut SessionRecord, t0: f64) {
         let end = rec.summary.duration_s;
         let rel = |t: f64| ((t - t0) / 1000.0).clamp(0.0, end);
-        let loads: Vec<(f64, f64)> = self
-            .loads
-            .iter()
-            .map(|&(a, b)| (rel(a), rel(b)))
-            .filter(|(a, b)| b > a)
-            .collect();
+        let within = |v: &mut dyn Iterator<Item = (f64, f64)>| -> Vec<(f64, f64)> {
+            v.map(|(a, b)| (rel(a), rel(b)))
+                .filter(|(a, b)| b > a)
+                .collect()
+        };
+        let loads = within(&mut self.loads.iter().copied());
+        // Still dead: until the end.
+        let open = self.down_start.map(|s| (s, f64::MAX));
+        let downs = within(&mut self.downs.iter().copied().chain(open));
         let d = &mut rec.details;
-        d.spans = spans(&rec.hits, &loads, end);
+        d.spans = spans(&rec.hits, &loads, &downs, end);
         d.tier = self.tiers.iter().max_by_key(|(_, n)| **n).map(|(t, _)| *t);
         d.boss_s = self.boss.map(rel).filter(|t| *t < end);
         // A floor starts when its loading screen ends; the number is read
@@ -445,8 +463,8 @@ impl RunLog {
     }
 }
 
-/// Split `0..end` into fighting, walking and loading. `hits` are in time order.
-fn spans(hits: &[Hit], loads: &[(f64, f64)], end: f64) -> Vec<Span> {
+/// Split `0..end` into phases. `hits` are in time order.
+fn spans(hits: &[Hit], loads: &[(f64, f64)], downs: &[(f64, f64)], end: f64) -> Vec<Span> {
     // Walking: from one hit to the next when they are far apart.
     let mut cuts = vec![0.0, end];
     let mut walks = Vec::new();
@@ -456,7 +474,7 @@ fn spans(hits: &[Hit], loads: &[(f64, f64)], end: f64) -> Vec<Span> {
             walks.push((a, b));
         }
     }
-    for (a, b) in walks.iter().chain(loads) {
+    for (a, b) in walks.iter().chain(loads).chain(downs) {
         cuts.extend([*a, *b]);
     }
     cuts.sort_by(f64::total_cmp);
@@ -468,7 +486,10 @@ fn spans(hits: &[Hit], loads: &[(f64, f64)], end: f64) -> Vec<Span> {
             continue;
         }
         let mid = (from_s + to_s) / 2.0;
-        let phase = if within(loads, mid) {
+        // The HUD is gone and often dark while dead, so that goes first.
+        let phase = if within(downs, mid) {
+            Phase::Dead
+        } else if within(loads, mid) {
             Phase::Load
         } else if within(&walks, mid) {
             Phase::Walk
@@ -645,12 +666,13 @@ mod tests {
         for t in [2000.0, 3000.0, 4000.0, 5000.0, 6000.0] {
             r.push(&[ev(t, 10)], t, 0);
         }
-        r.vitals(&[VitalEvent::Taken {
+        let taken = VitalEvent::Taken {
             t_ms: 4000.0,
             life: 0.3,
             barrier: 0.1,
             left: 0.7,
-        }]);
+        };
+        r.vitals(4000.0, true, &[taken]);
         // Walks to the exit, loads from 10 s to 13 s, walks on.
         r.loading(10_000.0, true);
         r.loading(13_000.0, false);
@@ -661,7 +683,11 @@ mod tests {
         for t in [16_000.0, 17_000.0, 18_000.0] {
             r.push(&[ev(t, 100)], t, 0);
         }
-        r.vitals(&[VitalEvent::Death { t_ms: 17_000.0 }]);
+        // Dead from 17 s; the dark HUD spot looks like loading meanwhile.
+        r.loading(17_100.0, true);
+        r.vitals(17_500.0, false, &[VitalEvent::Death { t_ms: 17_000.0 }]);
+        r.loading(17_800.0, false);
+        r.vitals(17_800.0, true, &[]);
         let d = r.finish().unwrap().details;
         assert_eq!(d.tier, Some(100));
         assert_eq!(d.boss_s, Some(14.5));
@@ -679,7 +705,9 @@ mod tests {
                 (Phase::Walk, 4.0, 8.0),
                 (Phase::Load, 8.0, 11.0),
                 (Phase::Walk, 11.0, 14.0),
-                (Phase::Fight, 14.0, 16.0),
+                (Phase::Fight, 14.0, 15.0),
+                (Phase::Dead, 15.0, 15.8),
+                (Phase::Fight, 15.8, 16.0),
             ]
         );
         let f: Vec<_> = d

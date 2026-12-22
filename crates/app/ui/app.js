@@ -134,6 +134,7 @@ const PHASES = {
   fight: { name: "Fighting", color: "#B9782A" },
   walk: { name: "Walking", color: "#7F8693" },
   load: { name: "Loading", color: "#3A3F49" },
+  dead: { name: "Dead", color: "#8E3238" },
 };
 const DEATH = "#E5484D", EVENT = "#7F8693";
 // Damage taken is measured in life bars: 1 = all of your maximum life.
@@ -382,7 +383,7 @@ async function loadDetail(id) {
     ...runPanels(d));
 }
 const phaseLegend = (x) => x.spans.length
-  ? el("div", { class: "phases" }, ...Object.entries(PHASES).map(([k, p]) => el("span", {}, el("i", { style: `background:${p.color}` }), `${p.name} `, el("b", { class: "num" }, clock(phaseTime(x, k))))))
+  ? el("div", { class: "phases" }, ...Object.entries(PHASES).filter(([k]) => k !== "dead" || phaseTime(x, k) > 0).map(([k, p]) => el("span", {}, el("i", { style: `background:${p.color}` }), `${p.name} `, el("b", { class: "num" }, clock(phaseTime(x, k))))))
   : null;
 // Deaths and damage taken, and for Pit and Tower the floors and the boss.
 function runPanels(d) {
@@ -395,7 +396,7 @@ function runPanels(d) {
       ...(x.vitals ? [
         stat("Deaths", x.deaths.length, x.deaths.length ? "at " + x.deaths.slice(0, 3).map(clock).join(", ") + (x.deaths.length > 3 ? "…" : "") : "none"),
         stat("Damage taken", pct(s.lifeTaken), `of max life${barrier > 0 ? `, + ${pct(barrier)} on barrier` : ""}`),
-        stat("Worst hit taken", worst ? pct(worst.life) : "–", worst ? `of max life, at ${clock(worst.tS)}` : "no life lost")] : []),
+        stat("Worst burst taken", worst ? pct(worst.life) : "–", worst ? `of max life, at ${clock(worst.tS)}` : "no life lost")] : []),
       ...(x.spans.length ? [stat("Walking", clock(walk), `${pct(walk / s.durationS)} of the run`)] : [])));
   }
   if (x.floors.length || x.bossS != null) {

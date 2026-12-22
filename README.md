@@ -10,7 +10,7 @@ D4 DPS is a fan project. It is not affiliated with or endorsed by Blizzard Enter
 
 - In-game overlay with live DPS, shown only while Diablo IV is focused. After a fight it shows that run's average and a DPS sparkline.
 - Every fight is saved. A whole Pit, Tower, Nightmare Dungeon, Echoing Hatred or Helltide run is one session.
-- Deaths and damage taken in every session, with a log of each hit. Damage taken is a share of your maximum life, read from the life globe.
+- Deaths and damage taken in every session, with a log over time. Damage taken is a share of your maximum life, read from the life globe.
 - Pit and Tower runs: tier, a split per floor, the boss fight, and time spent fighting, walking and loading, all marked on the chart.
 - Compare two sessions, and keep records of your biggest hit, peak DPS and best average.
 - Any resolution and aspect ratio, ultrawide included.

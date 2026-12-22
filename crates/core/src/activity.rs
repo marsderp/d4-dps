@@ -89,6 +89,8 @@ pub enum Readout {
     Tier,
     /// The tracker's "Slay the Boss" line.
     Boss,
+    /// The skull over "You have died".
+    Death,
 }
 
 /// Pit or Tower details read from one full frame.
@@ -518,6 +520,12 @@ impl ActivityDetector {
             .iter()
             .position(|m| m.spec.readout == Some(Readout::LifeGlobe))?;
         Some(self.markers.swap_remove(i))
+    }
+
+    /// The death screen shows.
+    pub fn dead(&self, frame: &Frame) -> bool {
+        self.readouts(Readout::Death)
+            .any(|m| m.score(frame) >= m.spec.threshold)
     }
 
     /// Floor, tier and boss line of a Pit or Tower run.

@@ -293,6 +293,16 @@ fn readouts(shots: &Path, out: &Path) {
             tracker,
             0.7,
         ),
+        // The skull over "YOU HAVE DIED".
+        (
+            "You have died",
+            "death.png",
+            (1632.0, 58.0, 176.0, 152.0),
+            Anchor::Center,
+            Readout::Death,
+            [0.3, 0.0, 0.4, 0.35],
+            0.6,
+        ),
     ];
     for (name, shot, px, anchor, readout, region, threshold) in specs {
         let f = load(&shots.join(shot));

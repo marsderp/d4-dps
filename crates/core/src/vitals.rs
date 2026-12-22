@@ -112,11 +112,17 @@ pub fn read_globe(frame: &Frame, cx: f32, cy: f32, r: f32) -> Option<Reading> {
     let [gl, gr] = sides(g);
     let shielded = [rows[g], gl, gr].into_iter().filter(|c| glows(*c)).count() >= 2;
 
-    let red = |[r, g, b]: [f32; 3]| r > 40.0 && r > 1.3 * g && r > 0.6 * b;
+    // Empty glass is see-through, and fire or the red screen edges at low
+    // life show in it. Life is a purer red than those, except at the
+    // top edge and where the barrier's glow washes it out.
+    let red = |i: usize, [r, g, b]: [f32; 3]| {
+        let washed = level(i) > 0.9 || shielded && !(0.2..0.8).contains(&level(i));
+        r > 40.0 && r > if washed { 1.3 } else { 1.9 } * g && r > 0.6 * b
+    };
     // The last rows are the globe's rim, red even when it is empty.
     let end = at(0.04);
-    let first_run = |from: usize, f: &dyn Fn([f32; 3]) -> bool| {
-        (from..end).find(|&i| (i..(i + 3).min(end)).all(|j| f(rows[j])))
+    let first_run = |from: usize, f: &dyn Fn(usize, [f32; 3]) -> bool| {
+        (from..end).find(|&i| (i..(i + 3).min(end)).all(|j| f(j, rows[j])))
     };
     let start = if shielded { at(LIFE_SEEN + 0.04) } else { 0 };
     let life = match first_run(start, &red) {
@@ -138,12 +144,12 @@ pub fn read_globe(frame: &Frame, cx: f32, cy: f32, r: f32) -> Option<Reading> {
         Some(i) => {
             // The surface is level. Red beside the strip above it means
             // something (the cursor) covers the strip.
-            if i >= start + 3 && sides(i - 3).into_iter().any(red) {
+            if i >= start + 3 && sides(i - 3).into_iter().any(|c| red(i - 3, c)) {
                 return None;
             }
             // Everything under the surface is filled, or it is no globe.
             let low = at(0.10).max(i + 1).min(end);
-            let filled = (i..low).filter(|&j| red(rows[j])).count();
+            let filled = (i..low).filter(|&j| red(j, rows[j])).count();
             if (filled as f32) < 0.8 * (low - i) as f32 {
                 return None;
             }
@@ -156,11 +162,13 @@ pub fn read_globe(frame: &Frame, cx: f32, cy: f32, r: f32) -> Option<Reading> {
     };
     let barrier = if shielded {
         let from = at(BARRIER_SEEN);
-        let tint = |c: [f32; 3]| c[2] > 40.0 && c[2] > 0.48 * c[0];
+        let tint = |_: usize, c: [f32; 3]| c[2] > 40.0 && c[2] > 0.48 * c[0];
         match first_run(from, &tint) {
             Some(i) if i <= from + 2 => Level::AtLeast(BARRIER_SEEN),
             // Lower down the glow tints the sides anyway.
-            Some(i) if level(i) > 0.4 && sides(i - 3).into_iter().all(tint) => return None,
+            Some(i) if level(i) > 0.4 && sides(i - 3).into_iter().all(|c| tint(i - 3, c)) => {
+                return None;
+            }
             Some(i) => Level::At(level(i)),
             None => Level::At(0.0),
         }
@@ -312,6 +320,9 @@ pub struct Vitals {
     spot: Option<(RectF, f32)>,
     checked: f64,
     present: bool,
+    /// The globe last went away: when, the life left then, and whether that
+    /// already counted as a death.
+    gone: Option<(f64, f32, bool)>,
     tracker: VitalsTracker,
 }
 
@@ -322,6 +333,7 @@ impl Vitals {
             spot: None,
             checked: f64::MIN,
             present: false,
+            gone: None,
             tracker: VitalsTracker::default(),
         }
     }
@@ -351,6 +363,36 @@ impl Vitals {
                 .is_some_and(|(r, bright)| brightness(frame, r) < SHOWN * bright)
     }
 
+    /// The death screen shows in the frame taken at `t_ms`. The HUD goes
+    /// away the moment you die and the screen comes up a second or two
+    /// later, so the death is dated back to that moment, and the life that
+    /// was left then counts as taken.
+    pub fn died(&mut self, t_ms: f64, out: &mut Vec<VitalEvent>) {
+        let Some((at, life, counted)) = &mut self.gone else {
+            return;
+        };
+        if *counted || *at > t_ms {
+            return;
+        }
+        *counted = true;
+        if *life > 0.0 {
+            out.push(VitalEvent::Taken {
+                t_ms: *at,
+                life: *life,
+                barrier: 0.0,
+                left: 0.0,
+            });
+        }
+        out.push(VitalEvent::Death { t_ms: *at });
+    }
+
+    fn lost(&mut self, t_ms: f64, out: &mut Vec<VitalEvent>) {
+        if let Some(life) = self.tracker.life() {
+            self.gone = Some((t_ms, life, self.tracker.dead));
+        }
+        self.tracker.lost(out);
+    }
+
     pub fn pause(&mut self, out: &mut Vec<VitalEvent>) {
         self.present = false;
         self.checked = f64::MIN;
@@ -372,7 +414,7 @@ impl Vitals {
                 && brightness(frame, r) >= SHOWN * bright;
         }
         if !self.present {
-            self.tracker.lost(out);
+            self.lost(frame.t_ms, out);
         } else if let Some(x) = reading {
             self.tracker.push(frame.t_ms, x, out);
         }
@@ -515,6 +557,42 @@ mod tests {
             .filter(|e| matches!(e, VitalEvent::Death { .. }))
             .count();
         assert_eq!(deaths, 1, "{e:?}");
+    }
+
+    #[test]
+    fn death_screen_counts_once() {
+        let dir = std::env::temp_dir().join(format!("d4dps-died-{}", std::process::id()));
+        let r = (100.0, 100.0, 90.0, 90.0);
+        let f = globe(1.0, 0.0);
+        let spec = serde_json::from_str(
+            r#"{"name":"g","roi":[0.1,0.1,0.15,0.15],"readout":"life_globe"}"#,
+        )
+        .unwrap();
+        crate::activity::teach_with(&f.view(), spec, &dir).unwrap();
+        let marker = crate::activity::ActivityDetector::load_dir(&dir)
+            .unwrap()
+            .take_life_globe()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        let mut v = Vitals::new(marker);
+        v.found(r, 50.0);
+        v.tracker.life = Some(0.3);
+        let mut out = Vec::new();
+        v.lost(1000.0, &mut out);
+        v.died(3000.0, &mut out);
+        v.died(4000.0, &mut out);
+        assert_eq!(
+            out,
+            vec![
+                VitalEvent::Taken {
+                    t_ms: 1000.0,
+                    life: 0.3,
+                    barrier: 0.0,
+                    left: 0.0
+                },
+                VitalEvent::Death { t_ms: 1000.0 },
+            ]
+        );
     }
 
     #[test]

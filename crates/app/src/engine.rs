@@ -616,6 +616,11 @@ fn run(
                             v.found(r, bright);
                         }
                     }
+                    ActResult::Died(t) => {
+                        if let Some(v) = &mut vitals {
+                            v.died(t, &mut vital_events);
+                        }
+                    }
                     ActResult::Run(t, info) => run_info = Some((t, info)),
                     ActResult::Taught(t) => taught = Some(t),
                 }
@@ -720,8 +725,10 @@ fn run(
                     let finished = recorder.push(&events, now_ms, wall_ms());
                     recorder.note_overflow(new_overflows);
                     recorder.loading(now_ms, loading);
-                    if vitals.as_ref().is_some_and(|v| v.visible()) || !vital_events.is_empty() {
-                        recorder.vitals(&vital_events);
+                    let globe = vitals.as_ref().is_some_and(|v| v.visible());
+                    if globe || !vital_events.is_empty() {
+                        recorder.vitals(now_ms, globe, &vital_events);
+                        vital_events.clear();
                     }
                     if new_overflows > 0 {
                         notice = Some("The game showed an overflowed number (like -9,223,372,036,854,775,808). It was not counted.".into());
@@ -751,8 +758,6 @@ fn run(
                     continue 'outer;
                 }
             }
-
-            vital_events.clear();
 
             // The fight ended by itself (idle cutoff; saved or, if too short,
             // dropped): clear the live numbers with it.
@@ -912,6 +917,8 @@ enum ActResult {
     Panel(f64),
     /// Where the life globe's marker is, and its brightness.
     Globe(RectF, f32),
+    /// The death screen shows in the frame taken at this time (ms).
+    Died(f64),
     /// Pit or Tower details in the frame taken at this time (ms).
     Run(f64, RunInfo),
     Taught(Result<String, String>),
@@ -954,8 +961,11 @@ impl ActivityWorker {
                         b.store(false, std::sync::atomic::Ordering::Relaxed);
                         continue;
                     }
+                    // The death screen hides the HUD, globe included.
                     if let Some(r) = det.life_globe(&view) {
                         let _ = out.send(ActResult::Globe(r, brightness(&view, r)));
+                    } else if det.dead(&view) {
+                        let _ = out.send(ActResult::Died(view.t_ms));
                     }
                     let found = det
                         .detect_marker(&view)

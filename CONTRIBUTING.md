@@ -45,9 +45,9 @@ Nothing assumes a resolution, an aspect ratio or a fixed HUD position.
 
 - **Life globe** (`vitals.rs`). The gargoyle beside the globe is a marker, and the globe sits at a fixed offset from it. Every frame reads a strip down the middle of the globe: red is life, a purple tint is the barrier. A drop counts only while the gargoyle shows at full brightness, so fades and loading screens don't count, and readings with something in front of the globe (cursor, tooltip) are dropped.
 - **Barrier.** Layers also expire on their own, as large instant drops. Only drops of up to 25% of maximum life count as absorbed damage.
-- **Death.** The globe stays empty for 0.4 s while the HUD shows. **Not yet checked against a real death screen**, since none of the test footage has one.
+- **Death.** The HUD disappears the moment you die, often with life still on the globe, and "You have died" comes up a second or two later. Its skull is a marker, searched once a second while the globe is gone. The death is dated back to when the globe went away, and the life left then counts as taken. An empty globe for 0.4 s counts too.
 - **Floor, tier and boss** (Pit and Tower). Once a second, `run_info` finds "Pit Depth" / "Tower Floor", "(Tier" and "Slay the Boss" and reads the number after the first two with the damage glyph templates. The Tower's boss line is assumed to read the same as the Pit's.
-- **Walking** is more than 2 s between two hits. **Loading** is the HUD gone and dark for at least 0.5 s. Everything else is fighting.
+- **Walking** is more than 2 s between two hits. **Loading** is the HUD gone and dark for at least 0.5 s. **Dead** is from a death until the HUD is back. Everything else is fighting.
 
 `cargo run --release -p d4dps-core --example run_scan -- crates/app/markers crates/app/templates <video or .png files>` prints all of it.
 

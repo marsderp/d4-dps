@@ -38,6 +38,8 @@ fn main() {
             next += 1000.0;
             if let Some(r) = det.life_globe(&v) {
                 vitals.found(r, brightness(&v, r));
+            } else if det.dead(&v) {
+                vitals.died(f.t_ms, &mut events);
             }
             let info = det.run_info(&v, &digits);
             if info != last {
