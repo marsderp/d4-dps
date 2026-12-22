@@ -2,7 +2,9 @@
 //! `idle_s` without hits. The recorder keeps every hit plus a 1 s timeline
 //! (cumulative damage and rolling DPS) for charts and comparisons.
 
+use crate::activity::RunInfo;
 use crate::tracker::DamageEvent;
+use crate::vitals::VitalEvent;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -44,6 +46,77 @@ pub struct SessionSummary {
     pub outlier: bool,
 }
 
+/// Damage taken, once. Amounts are fractions of maximum life: the game does
+/// not show the damage you take, so it is read off the life globe.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Taken {
+    /// Seconds since the session's first hit.
+    pub t_s: f64,
+    pub life: f32,
+    /// Absorbed by the barrier (estimate, see `vitals`).
+    pub barrier: f32,
+    /// Life left afterwards.
+    pub left: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Fight,
+    /// No hit for more than `WALK_GAP_S`.
+    Walk,
+    /// Loading screen.
+    Load,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Span {
+    pub phase: Phase,
+    pub from_s: f64,
+    pub to_s: f64,
+}
+
+/// One floor of a Pit or Tower run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Floor {
+    pub floor: u32,
+    pub from_s: f64,
+    pub to_s: f64,
+    pub damage: f64,
+    pub walk_s: f64,
+}
+
+/// What happened during a session besides the hits. Times are seconds since
+/// the first hit.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Details {
+    /// The life globe was read, so no deaths means none happened.
+    pub vitals: bool,
+    pub taken: Vec<Taken>,
+    pub deaths: Vec<f64>,
+    /// Pit and Tower runs only, empty otherwise.
+    pub spans: Vec<Span>,
+    pub floors: Vec<Floor>,
+    pub tier: Option<u32>,
+    /// The boss fight, which lasts until the run ends.
+    pub boss_s: Option<f64>,
+}
+
+impl Details {
+    pub fn life_taken(&self) -> f64 {
+        self.taken.iter().map(|t| t.life as f64).sum()
+    }
+}
+
+/// Seconds without a hit after which a Pit or Tower run counts as walking.
+pub const WALK_GAP_S: f64 = 2.0;
+/// HUD gone shorter than this is not a loading screen.
+const MIN_LOAD_MS: f64 = 500.0;
+
 /// Biggest hit over median hit at which a session is marked as having an
 /// outlier (a bug or an extreme proc), for context in comparisons.
 pub const OUTLIER_RATIO: u128 = 100;
@@ -53,6 +126,8 @@ pub struct SessionRecord {
     pub summary: SessionSummary,
     pub hits: Vec<Hit>,
     pub timeline: Vec<TimelinePoint>,
+    #[serde(default)]
+    pub details: Details,
 }
 
 pub struct SessionRecorder {
@@ -64,6 +139,22 @@ pub struct SessionRecorder {
     /// from the last hit once this goes false.
     pub hold: bool,
     current: Option<Current>,
+    run: RunLog,
+}
+
+/// Pit or Tower run as read from the HUD (pipeline clock). Kept outside the
+/// session, since the floor is known before the first hit.
+#[derive(Clone, Default)]
+struct RunLog {
+    active: bool,
+    /// (time, floor), each floor once.
+    floors: Vec<(f64, u32)>,
+    /// A floor number seen once; it counts when seen again.
+    next_floor: Option<(f64, u32)>,
+    tiers: std::collections::BTreeMap<u32, u32>,
+    boss: Option<f64>,
+    loads: Vec<(f64, f64)>,
+    load_start: Option<f64>,
 }
 
 struct Current {
@@ -74,6 +165,7 @@ struct Current {
     hits: Vec<Hit>,
     total: i128,
     overflows: u64,
+    details: Details,
 }
 
 impl SessionRecorder {
@@ -84,6 +176,7 @@ impl SessionRecorder {
             hold: false,
             window_ms: window_s as f64 * 1000.0,
             current: None,
+            run: RunLog::default(),
         }
     }
 
@@ -115,6 +208,7 @@ impl SessionRecorder {
                 hits: Vec::new(),
                 total: 0,
                 overflows: 0,
+                details: Details::default(),
             });
             c.total += e.delta;
             if e.correction {
@@ -161,6 +255,101 @@ impl SessionRecorder {
         }
     }
 
+    /// The life globe was read this frame, with these events (if any).
+    /// Outside a session they are not kept.
+    pub fn vitals(&mut self, events: &[VitalEvent]) {
+        let Some(c) = &mut self.current else {
+            return;
+        };
+        c.details.vitals = true;
+        for e in events {
+            match *e {
+                VitalEvent::Taken {
+                    t_ms,
+                    life,
+                    barrier,
+                    left,
+                } if t_ms >= c.t0 => c.details.taken.push(Taken {
+                    t_s: (t_ms - c.t0) / 1000.0,
+                    life,
+                    barrier,
+                    left,
+                }),
+                VitalEvent::Death { t_ms } if t_ms >= c.t0 => {
+                    c.details.deaths.push((t_ms - c.t0) / 1000.0)
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// A Pit or Tower run started. Its floor, tier and boss are kept until
+    /// `end_run`.
+    pub fn start_run(&mut self) {
+        self.run = RunLog {
+            active: true,
+            ..Default::default()
+        };
+    }
+
+    pub fn end_run(&mut self) {
+        self.run = RunLog::default();
+    }
+
+    /// What the HUD showed at `now_ms` during a run.
+    pub fn run_info(&mut self, now_ms: f64, info: &RunInfo) {
+        let r = &mut self.run;
+        if !r.active {
+            return;
+        }
+        if let Some(t) = info.tier {
+            *r.tiers.entry(t).or_default() += 1;
+        }
+        if info.boss {
+            r.boss.get_or_insert(now_ms);
+        }
+        // Floors only go up. Two reads in a row rule out a misread digit.
+        match info.floor {
+            Some(f) if r.floors.last().is_none_or(|l| f > l.1) => match r.next_floor {
+                Some((t, n)) if n == f => {
+                    r.floors.push((t, f));
+                    r.next_floor = None;
+                }
+                _ => r.next_floor = Some((now_ms, f)),
+            },
+            Some(_) => r.next_floor = None,
+            None => {}
+        }
+    }
+
+    /// Whether a loading screen shows. Feed every frame during a run.
+    pub fn loading(&mut self, now_ms: f64, on: bool) {
+        let r = &mut self.run;
+        if !r.active {
+            return;
+        }
+        match (on, r.load_start) {
+            (true, None) => r.load_start = Some(now_ms),
+            (false, Some(s)) => {
+                r.load_start = None;
+                if now_ms - s >= MIN_LOAD_MS {
+                    r.loads.push((s, now_ms));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn floor(&self) -> Option<u32> {
+        self.run.floors.last().map(|f| f.1)
+    }
+
+    /// Damage taken (fractions of maximum life) and deaths so far.
+    pub fn vitals_so_far(&self) -> Option<(f64, usize)> {
+        let d = &self.current.as_ref()?.details;
+        d.vitals.then(|| (d.life_taken(), d.deaths.len()))
+    }
+
     /// End the current session now (hotkey or app exit).
     pub fn finish(&mut self) -> Option<SessionRecord> {
         let mut c = self.current.take()?;
@@ -182,8 +371,120 @@ impl SessionRecorder {
         }
         let mut rec = build_record(hits, c.wall_t0_ms, duration_s, self.window_ms);
         rec.summary.overflow_hits = c.overflows;
+        rec.details = c.details.clone();
+        if self.run.active {
+            self.run.describe(&mut rec, c.t0);
+        }
         Some(rec)
     }
+}
+
+impl RunLog {
+    /// Fill in tier, floors, boss and spans of a record whose first hit was
+    /// at `t0`.
+    fn describe(&self, rec: &mut SessionRecord, t0: f64) {
+        let end = rec.summary.duration_s;
+        let rel = |t: f64| ((t - t0) / 1000.0).clamp(0.0, end);
+        let loads: Vec<(f64, f64)> = self
+            .loads
+            .iter()
+            .map(|&(a, b)| (rel(a), rel(b)))
+            .filter(|(a, b)| b > a)
+            .collect();
+        let d = &mut rec.details;
+        d.spans = spans(&rec.hits, &loads, end);
+        d.tier = self.tiers.iter().max_by_key(|(_, n)| **n).map(|(t, _)| *t);
+        d.boss_s = self.boss.map(rel).filter(|t| *t < end);
+        // A floor starts when its loading screen ends; the number is read
+        // up to a second or two later.
+        let starts: Vec<(f64, u32)> = self
+            .floors
+            .iter()
+            .map(|&(t, f)| {
+                let t = self
+                    .loads
+                    .iter()
+                    .map(|l| l.1)
+                    .filter(|&e| e <= t && t - e < 5000.0)
+                    .fold(None, |_, e| Some(e))
+                    .unwrap_or(t);
+                (rel(t), f)
+            })
+            .collect();
+        for (i, &(from, floor)) in starts.iter().enumerate() {
+            // The first floor read covers the fight from its first hit.
+            let from_s = if i == 0 { 0.0 } else { from };
+            let last = i + 1 == starts.len();
+            let to_s = if last { end } else { starts[i + 1].0 };
+            if to_s <= from_s && !(last && i == 0) {
+                continue; // over before the first hit
+            }
+            let walk_s = d
+                .spans
+                .iter()
+                .filter(|s| s.phase == Phase::Walk)
+                .map(|s| (s.to_s.min(to_s) - s.from_s.max(from_s)).max(0.0))
+                .sum();
+            let damage = rec
+                .hits
+                .iter()
+                .filter(|h| {
+                    let t = h.t_ms / 1000.0;
+                    t >= from_s && (t < to_s || last)
+                })
+                .map(|h| h.value as f64)
+                .sum();
+            d.floors.push(Floor {
+                floor,
+                from_s,
+                to_s,
+                damage,
+                walk_s,
+            });
+        }
+    }
+}
+
+/// Split `0..end` into fighting, walking and loading. `hits` are in time order.
+fn spans(hits: &[Hit], loads: &[(f64, f64)], end: f64) -> Vec<Span> {
+    // Walking: from one hit to the next when they are far apart.
+    let mut cuts = vec![0.0, end];
+    let mut walks = Vec::new();
+    for w in hits.windows(2) {
+        let (a, b) = (w[0].t_ms / 1000.0, w[1].t_ms / 1000.0);
+        if b - a > WALK_GAP_S {
+            walks.push((a, b));
+        }
+    }
+    for (a, b) in walks.iter().chain(loads) {
+        cuts.extend([*a, *b]);
+    }
+    cuts.sort_by(f64::total_cmp);
+    let within = |v: &[(f64, f64)], t: f64| v.iter().any(|(a, b)| t > *a && t < *b);
+    let mut out: Vec<Span> = Vec::new();
+    for c in cuts.windows(2) {
+        let (from_s, to_s) = (c[0], c[1]);
+        if to_s - from_s < 1e-6 {
+            continue;
+        }
+        let mid = (from_s + to_s) / 2.0;
+        let phase = if within(loads, mid) {
+            Phase::Load
+        } else if within(&walks, mid) {
+            Phase::Walk
+        } else {
+            Phase::Fight
+        };
+        match out.last_mut() {
+            Some(l) if l.phase == phase => l.to_s = to_s,
+            _ => out.push(Span {
+                phase,
+                from_s,
+                to_s,
+            }),
+        }
+    }
+    out
 }
 
 pub fn build_record(
@@ -252,6 +553,7 @@ pub fn build_record(
         summary,
         hits,
         timeline,
+        details: Details::default(),
     }
 }
 
@@ -325,5 +627,78 @@ mod tests {
         let mut r = SessionRecorder::new(10.0, 3.0, 5.0);
         r.push(&[ev(0.0, 5), ev(1000.0, 5)], 1000.0, 0);
         assert!(r.finish().is_none());
+    }
+
+    #[test]
+    fn pit_run_details() {
+        let mut r = SessionRecorder::new(10.0, 3.0, 5.0);
+        r.hold = true;
+        r.start_run();
+        let info = |floor, tier, boss| RunInfo {
+            floor: Some(floor),
+            tier: Some(tier),
+            boss,
+        };
+        r.run_info(0.0, &info(1, 100, false));
+        r.run_info(1000.0, &info(1, 100, false));
+        // Floor 1: hits from 2 s to 6 s.
+        for t in [2000.0, 3000.0, 4000.0, 5000.0, 6000.0] {
+            r.push(&[ev(t, 10)], t, 0);
+        }
+        r.vitals(&[VitalEvent::Taken {
+            t_ms: 4000.0,
+            life: 0.3,
+            barrier: 0.1,
+            left: 0.7,
+        }]);
+        // Walks to the exit, loads from 10 s to 13 s, walks on.
+        r.loading(10_000.0, true);
+        r.loading(13_000.0, false);
+        r.run_info(13_500.0, &info(2, 10, false)); // misread tier
+        r.run_info(14_500.0, &info(2, 100, false));
+        r.run_info(15_500.0, &info(7, 100, false)); // misread floor
+        r.run_info(16_500.0, &info(2, 100, true));
+        for t in [16_000.0, 17_000.0, 18_000.0] {
+            r.push(&[ev(t, 100)], t, 0);
+        }
+        r.vitals(&[VitalEvent::Death { t_ms: 17_000.0 }]);
+        let d = r.finish().unwrap().details;
+        assert_eq!(d.tier, Some(100));
+        assert_eq!(d.boss_s, Some(14.5));
+        assert_eq!(d.deaths, vec![15.0]);
+        assert_eq!(d.taken[0].t_s, 2.0);
+        let s: Vec<_> = d
+            .spans
+            .iter()
+            .map(|s| (s.phase, s.from_s, s.to_s))
+            .collect();
+        assert_eq!(
+            s,
+            vec![
+                (Phase::Fight, 0.0, 4.0),
+                (Phase::Walk, 4.0, 8.0),
+                (Phase::Load, 8.0, 11.0),
+                (Phase::Walk, 11.0, 14.0),
+                (Phase::Fight, 14.0, 16.0),
+            ]
+        );
+        let f: Vec<_> = d
+            .floors
+            .iter()
+            .map(|f| (f.floor, f.from_s, f.to_s, f.damage, f.walk_s))
+            .collect();
+        assert_eq!(
+            f,
+            vec![(1, 0.0, 11.0, 50.0, 4.0), (2, 11.0, 16.0, 300.0, 3.0)]
+        );
+    }
+
+    #[test]
+    fn no_run_details_outside_runs() {
+        let mut r = SessionRecorder::new(10.0, 3.0, 5.0);
+        r.push(&[ev(0.0, 5)], 0.0, 0);
+        r.push(&[ev(5000.0, 5)], 5000.0, 0);
+        let d = r.finish().unwrap().details;
+        assert!(d.spans.is_empty() && d.floors.is_empty() && !d.vitals);
     }
 }

@@ -1,7 +1,10 @@
 //! Build the default activity markers from reference screenshots.
-//! Usage: make_markers <shots_dir> <out_dir>
+//! Usage: make_markers <shots_dir> <out_dir> [readouts]
+//! With `readouts`, only the readout markers are made (the others are kept).
 use d4dps_core::OwnedFrame;
-use d4dps_core::activity::{ActivityDetector, Anchor, MarkerSpec, teach_with};
+use d4dps_core::activity::{
+    ActivityDetector, Anchor, MarkerSpec, Readout, roi_from_px, teach_with,
+};
 use std::path::Path;
 
 fn load(p: &Path) -> OwnedFrame {
@@ -11,6 +14,10 @@ fn load(p: &Path) -> OwnedFrame {
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (shots, out) = (Path::new(&a[1]), Path::new(&a[2]));
+    readouts(shots, out);
+    if a.get(3).is_some_and(|x| x == "readouts") {
+        return;
+    }
     // (name, screenshot, roi, search, whole_run): screen heights from the right edge.
     #[allow(clippy::type_complexity)]
     let specs: &[(&str, &str, [f32; 4], [f32; 2], bool)] = &[
@@ -98,6 +105,7 @@ fn main() {
                 ends_run: *name == "Dungeon cleared",
                 hud: false,
                 panel: false,
+                readout: None,
             },
             out,
         )
@@ -119,6 +127,7 @@ fn main() {
             ends_run: false,
             hud: true,
             panel: false,
+            readout: None,
         },
         out,
     )
@@ -140,6 +149,7 @@ fn main() {
             ends_run: false,
             hud: false,
             panel: true,
+            readout: None,
         },
         out,
     )
@@ -217,4 +227,92 @@ fn variants(f: &OwnedFrame) -> Vec<(&'static str, OwnedFrame)> {
         ("2560x1080", OwnedFrame::from_rgba_image(&s21, 0.0)),
         ("1920x1080", OwnedFrame::from_rgba_image(&s169, 0.0)),
     ]
+}
+
+/// Markers for things to read or time: the life globe, and the floor, tier
+/// and boss lines of a Pit or Tower run. Boxes are pixels in the 3440x1440 shot.
+fn readouts(shots: &Path, out: &Path) {
+    let top_right = [0.5, 0.0, 0.5, 0.08];
+    let tracker = [0.6, 0.15, 0.4, 0.65];
+    #[allow(clippy::type_complexity)]
+    let specs: &[(
+        &str,
+        &str,
+        (f32, f32, f32, f32),
+        Anchor,
+        Readout,
+        [f32; 4],
+        f32,
+    )] = &[
+        // Gargoyle between the life globe and the skill bar.
+        (
+            "Life globe",
+            "hud.png",
+            (1376.0, 1275.0, 86.0, 93.0),
+            Anchor::Center,
+            Readout::LifeGlobe,
+            [0.05, 0.65, 0.5, 0.35],
+            0.55,
+        ),
+        // Text left of the floor number.
+        (
+            "Pit Depth",
+            "pit.png",
+            (3167.0, 15.0, 108.0, 27.0),
+            Anchor::Right,
+            Readout::Floor,
+            top_right,
+            0.7,
+        ),
+        (
+            "Tower Floor",
+            "tower.png",
+            (3143.0, 15.0, 133.0, 23.0),
+            Anchor::Right,
+            Readout::Floor,
+            top_right,
+            0.7,
+        ),
+        // "(Tier" of "Artificer's Pit (Tier 100)" and "Artificer's Tower (Tier 100)".
+        (
+            "Tier",
+            "tower.png",
+            (3268.0, 517.0, 55.0, 27.0),
+            Anchor::Right,
+            Readout::Tier,
+            tracker,
+            0.75,
+        ),
+        // Replaces "Slay enemies to summon a Guardian" once the boss is up.
+        (
+            "Slay the Boss",
+            "pit_boss.png",
+            (3229.0, 551.0, 148.0, 27.0),
+            Anchor::Right,
+            Readout::Boss,
+            tracker,
+            0.7,
+        ),
+    ];
+    for (name, shot, px, anchor, readout, region, threshold) in specs {
+        let f = load(&shots.join(shot));
+        teach_with(
+            &f.view(),
+            MarkerSpec {
+                name: name.to_string(),
+                roi: roi_from_px(*px, *anchor, f.width as f32, f.height as f32),
+                anchor: *anchor,
+                threshold: *threshold,
+                region: *region,
+                scales: [0.6, 1.6],
+                whole_run: false,
+                ends_run: false,
+                hud: false,
+                panel: false,
+                readout: Some(*readout),
+            },
+            out,
+        )
+        .unwrap();
+    }
 }

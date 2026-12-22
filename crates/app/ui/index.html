@@ -37,6 +37,7 @@
             <div style="text-align:right;display:flex;flex-direction:column;gap:6px">
               <div class="muted" style="font-size:13px"><span id="avg-k">Fight average</span> <span id="avg" class="num" style="color:var(--text);font-weight:600">0</span></div>
               <div id="idle-note" class="muted" style="font-size:13px">Ends after 10 s without hits</div>
+              <div id="vitals" class="muted" style="font-size:13px" hidden></div>
               <button id="open-last" class="btn small" hidden>Open in Sessions</button>
             </div>
           </div>
@@ -86,6 +87,7 @@
     </section>
   </main>
 </div>
+<div id="tip" class="tip" hidden></div>
 <script src="app.js"></script>
 </body>
 </html>

@@ -13,6 +13,8 @@
 //! `teach` makes both from the current screen.
 
 use crate::frame::Frame;
+use crate::glyph::GlyphSet;
+use crate::readout::number_after;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -69,6 +71,32 @@ pub struct MarkerSpec {
     /// numbers, so damage is not read while it is open.
     #[serde(default)]
     pub panel: bool,
+    /// Not an activity: something to read or time, not a place.
+    #[serde(default)]
+    pub readout: Option<Readout>,
+}
+
+/// What a readout marker is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Readout {
+    /// The gargoyle beside the life globe; the globe sits at a fixed offset
+    /// from it, measured in marker widths.
+    LifeGlobe,
+    /// "Pit Depth" / "Tower Floor" beside the clock; the floor number follows.
+    Floor,
+    /// "(Tier" in the tracker; the tier number follows.
+    Tier,
+    /// The tracker's "Slay the Boss" line.
+    Boss,
+}
+
+/// Pit or Tower details read from one full frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunInfo {
+    pub floor: Option<u32>,
+    pub tier: Option<u32>,
+    pub boss: bool,
 }
 
 fn yes() -> bool {
@@ -88,7 +116,7 @@ fn default_scales() -> [f32; 2] {
 }
 
 /// Pixel rectangle `(x, y, w, h)` as floats.
-type RectF = (f32, f32, f32, f32);
+pub type RectF = (f32, f32, f32, f32);
 
 /// The spec's box in pixels for a HUD area starting at `ax` with width `aw`.
 pub fn rect_px(roi: [f32; 4], anchor: Anchor, fh: f32, ax: f32, aw: f32) -> RectF {
@@ -128,9 +156,10 @@ pub struct Marker {
 const COARSE_W: usize = 32;
 
 impl Marker {
-    /// An activity marker, not "Dungeon cleared", the HUD or a UI panel.
+    /// An activity marker, not "Dungeon cleared", the HUD, a UI panel or a
+    /// readout.
     fn is_activity(&self) -> bool {
-        !self.spec.ends_run && !self.spec.hud && !self.spec.panel
+        !self.spec.ends_run && !self.spec.hud && !self.spec.panel && self.spec.readout.is_none()
     }
 
     fn new(spec: MarkerSpec, w: usize, h: usize, gray: Vec<f32>) -> Self {
@@ -171,6 +200,22 @@ impl Marker {
         };
         let m = 0.15 * r.3.max(r.2 * 0.1);
         self.match_fine(frame, r, m).0
+    }
+
+    /// Score with the marker expected at `r` (moved by up to `margin` px),
+    /// and where it matched best.
+    pub fn score_at(&self, frame: &Frame, r: RectF, margin: f32) -> (f32, RectF) {
+        self.match_fine(frame, r, margin)
+    }
+
+    /// Where the marker is, or `None` when it does not show.
+    pub fn locate(&self, frame: &Frame) -> Option<RectF> {
+        if self.score(frame) < self.spec.threshold {
+            return None;
+        }
+        let r = self.last.get()?;
+        let m = 0.15 * r.3.max(r.2 * 0.1);
+        Some(self.match_fine(frame, r, m).1)
     }
 
     /// Full search over the region and scale range; remembers the best spot.
@@ -454,6 +499,43 @@ impl ActivityDetector {
         Some(hud.iter().any(|m| m.score(frame) >= m.spec.threshold))
     }
 
+    fn readouts(&self, kind: Readout) -> impl Iterator<Item = &Marker> {
+        self.markers
+            .iter()
+            .filter(move |m| m.spec.readout == Some(kind))
+    }
+
+    /// Where the life globe's marker is, if it shows.
+    pub fn life_globe(&self, frame: &Frame) -> Option<RectF> {
+        self.readouts(Readout::LifeGlobe)
+            .find_map(|m| m.locate(frame))
+    }
+
+    /// Take the life globe marker out, to track it on another thread.
+    pub fn take_life_globe(&mut self) -> Option<Marker> {
+        let i = self
+            .markers
+            .iter()
+            .position(|m| m.spec.readout == Some(Readout::LifeGlobe))?;
+        Some(self.markers.swap_remove(i))
+    }
+
+    /// Floor, tier and boss line of a Pit or Tower run.
+    pub fn run_info(&self, frame: &Frame, digits: &GlyphSet) -> RunInfo {
+        let number = |kind| {
+            self.readouts(kind)
+                .filter_map(|m| m.locate(frame))
+                .find_map(|r| number_after(frame, r, digits))
+        };
+        RunInfo {
+            floor: number(Readout::Floor),
+            tier: number(Readout::Tier),
+            boss: self
+                .readouts(Readout::Boss)
+                .any(|m| m.score(frame) >= m.spec.threshold),
+        }
+    }
+
     /// Full search for every marker (tests, one-off screenshots).
     pub fn detect_full(&self, frame: &Frame) -> Option<(&str, f32)> {
         self.markers
@@ -482,6 +564,7 @@ pub fn teach(frame: &Frame, name: &str, roi: [f32; 4], anchor: Anchor, dir: &Pat
             ends_run: false,
             hud: false,
             panel: false,
+            readout: None,
         },
         dir,
     )
