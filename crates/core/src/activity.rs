@@ -102,7 +102,6 @@ pub enum Readout {
 pub struct RunInfo {
     pub floor: Option<u32>,
     pub tier: Option<u32>,
-    pub boss: bool,
 }
 
 fn yes() -> bool {
@@ -255,20 +254,25 @@ impl Marker {
         if local >= self.spec.threshold {
             return local;
         }
-        let (best, rect) = self.search(frame);
+        let (best, rect) = self.search(frame, self.spec.scales);
         if best >= self.spec.threshold {
             self.last.set(Some(rect));
         }
         best
     }
 
-    fn search(&self, frame: &Frame) -> (f32, RectF) {
+    /// Size it was last found at, relative to the taught size.
+    fn scale(&self, frame: &Frame) -> Option<f32> {
+        Some(self.last.get()?.2 / (self.spec.roi[2] * frame.height as f32))
+    }
+
+    fn search(&self, frame: &Frame, scales: [f32; 2]) -> (f32, RectF) {
         let (fw, fh) = (frame.width as f32, frame.height as f32);
         let g = self.spec.region;
         let reg = (g[0] * fw, g[1] * fh, g[2] * fw, g[3] * fh);
         let (tw, th) = (self.spec.roi[2] * fh, self.spec.roi[3] * fh); // taught size in px
         let (mut best, mut best_rect) = (-1f32, (0.0, 0.0, 0.0, 0.0));
-        let [smin, smax] = self.spec.scales;
+        let [smin, smax] = scales;
         let mut s = smin;
         while s <= smax * 1.001 {
             // Coarse pixels per screen pixel at this scale.
@@ -557,7 +561,7 @@ impl ActivityDetector {
             .any(|m| m.score(frame) >= m.spec.threshold)
     }
 
-    /// Floor, tier and boss line of a Pit or Tower run.
+    /// Floor and tier of a Pit or Tower run.
     pub fn run_info(&self, frame: &Frame, digits: &GlyphSet) -> RunInfo {
         let number = |kind| {
             self.readouts(kind)
@@ -567,16 +571,7 @@ impl ActivityDetector {
         RunInfo {
             floor: number(Readout::Floor),
             tier: number(Readout::Tier),
-            boss: self.boss(frame),
         }
-    }
-
-    /// The tracker's "Slay the <boss>" line shows.
-    pub fn boss(&self, frame: &Frame) -> bool {
-        self.readouts(Readout::Boss).any(|m| {
-            m.locate(frame)
-                .is_some_and(|r| m.weaker_half(frame, r) >= BOSS_HALF)
-        })
     }
 
     /// Full search for every marker (tests, one-off screenshots).
@@ -588,6 +583,96 @@ impl ActivityDetector {
             .filter(|(m, s)| *s >= m.spec.threshold)
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(m, s)| (m.spec.name.as_str(), s))
+    }
+}
+
+/// Watches the tracker for "Slay the <boss>". A boss can die within a second
+/// or two, so this runs several times a second: it searches at the one size
+/// the HUD is known to have, which takes a tenth of a full search.
+pub struct BossWatch {
+    boss: Marker,
+    hud: Option<Marker>,
+    /// Last searches over all sizes (ms, frame clock).
+    boss_search: f64,
+    hud_search: f64,
+}
+
+/// Time between searches over all sizes, with and without a known size.
+const BOSS_SEARCH_MS: [f64; 2] = [5000.0, 1000.0];
+const HUD_SEARCH_MS: f64 = 1000.0;
+
+impl BossWatch {
+    /// `None` without a boss marker.
+    pub fn load_dir(dir: &Path) -> Result<Option<Self>> {
+        let (mut boss, mut hud) = (None, None);
+        for m in ActivityDetector::load_dir(dir)?.markers {
+            if m.spec.readout == Some(Readout::Boss) {
+                boss = Some(m);
+            } else if m.spec.hud {
+                hud = Some(m);
+            }
+        }
+        Ok(boss.map(|boss| Self {
+            boss,
+            hud,
+            boss_search: f64::NEG_INFINITY,
+            hud_search: f64::NEG_INFINITY,
+        }))
+    }
+
+    /// Whether the line shows, or `None` while the HUD is hidden, which says
+    /// nothing about the fight.
+    pub fn check(&mut self, frame: &Frame) -> Option<bool> {
+        if self.at_last_spot(frame) {
+            return Some(true);
+        }
+        // Without the line, only a visible HUD says that there is none.
+        let absent = self.hud_visible(frame).then_some(false);
+        let size = self
+            .boss
+            .scale(frame)
+            .or_else(|| self.hud.as_ref()?.scale(frame));
+        let every = BOSS_SEARCH_MS[size.is_none() as usize];
+        let scales = if frame.t_ms - self.boss_search >= every {
+            self.boss_search = frame.t_ms;
+            self.boss.spec.scales
+        } else if let Some(s) = size {
+            [s, s]
+        } else {
+            return absent;
+        };
+        let (score, r) = self.boss.search(frame, scales);
+        if score < self.boss.spec.threshold {
+            return absent;
+        }
+        self.boss.last.set(Some(r));
+        if self.boss.weaker_half(frame, r) >= BOSS_HALF {
+            Some(true)
+        } else {
+            absent
+        }
+    }
+
+    fn at_last_spot(&self, frame: &Frame) -> bool {
+        let Some(r) = self.boss.last.get() else {
+            return false;
+        };
+        let (score, r) = self.boss.match_fine(frame, r, 0.15 * r.3);
+        score >= self.boss.spec.threshold && self.boss.weaker_half(frame, r) >= BOSS_HALF
+    }
+
+    fn hud_visible(&mut self, frame: &Frame) -> bool {
+        let Some(hud) = &self.hud else {
+            return true;
+        };
+        if hud.score_local(frame) >= hud.spec.threshold {
+            return true;
+        }
+        if frame.t_ms - self.hud_search < HUD_SEARCH_MS {
+            return false;
+        }
+        self.hud_search = frame.t_ms;
+        hud.score(frame) >= hud.spec.threshold
     }
 }
 

@@ -91,12 +91,15 @@ pub struct Floor {
     pub walk_s: f64,
 }
 
-/// A stretch with "Slay the <boss>" in the tracker.
+/// A boss fight: the hits while the tracker said "Slay the <boss>".
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BossFight {
+    /// First and last hit, the same for a boss that died to one hit.
     pub from_s: f64,
     pub to_s: f64,
+    pub damage: f64,
+    pub hits: u64,
 }
 
 /// What happened during a session besides the hits. Times are seconds since
@@ -129,6 +132,10 @@ const MIN_LOAD_MS: f64 = 500.0;
 
 /// The boss line must be gone this long before the fight is over.
 const BOSS_GONE_MS: f64 = 3000.0;
+/// The last hit's number can be read just after the line goes.
+const BOSS_TAIL_MS: f64 = 500.0;
+/// The line came up between two looks this close together at most.
+const BOSS_LOOK_MS: f64 = 1000.0;
 
 /// Longest pause in the hits that a boss line bridges.
 const BOSS_HOLD_MS: f64 = 60_000.0;
@@ -166,28 +173,32 @@ struct BossLog {
     /// (start, end), oldest first.
     done: Vec<(f64, f64)>,
     open: Option<OpenBoss>,
+    /// Last look without the line.
+    clear: Option<f64>,
 }
 
 #[derive(Clone, Copy)]
 struct OpenBoss {
     from: f64,
-    /// Seen twice, or during a Pit or Tower run.
+    /// Seen twice.
     sure: bool,
     /// When the line was first missing, if it is.
     gone: Option<f64>,
 }
 
 impl BossLog {
-    fn seen(&mut self, now_ms: f64, sure: bool) {
+    fn seen(&mut self, now_ms: f64) {
         match &mut self.open {
             Some(o) => {
                 o.sure = true;
                 o.gone = None;
             }
             None => {
+                // Hits since the last look belong to the fight.
+                let clear = self.clear.filter(|t| now_ms - t <= BOSS_LOOK_MS);
                 self.open = Some(OpenBoss {
-                    from: now_ms,
-                    sure,
+                    from: clear.unwrap_or(now_ms),
+                    sure: false,
                     gone: None,
                 })
             }
@@ -195,6 +206,7 @@ impl BossLog {
     }
 
     fn missing(&mut self, now_ms: f64) {
+        self.clear = Some(now_ms);
         let Some(o) = &mut self.open else {
             return;
         };
@@ -213,9 +225,9 @@ impl BossLog {
         }
     }
 
-    /// Fights within a session of `end` seconds that started at `t0`.
-    fn within(&self, t0: f64, end: f64) -> Vec<BossFight> {
-        let rel = |t: f64| ((t - t0) / 1000.0).clamp(0.0, end);
+    /// Fights in a session whose first hit was at `t0`. `hits` are in time
+    /// order.
+    fn within(&self, t0: f64, hits: &[Hit]) -> Vec<BossFight> {
         let open = self
             .open
             .filter(|o| o.sure)
@@ -224,11 +236,18 @@ impl BossLog {
             .iter()
             .copied()
             .chain(open)
-            .map(|(a, b)| BossFight {
-                from_s: rel(a),
-                to_s: rel(b),
+            .filter_map(|(from, to)| {
+                let during = || {
+                    hits.iter()
+                        .filter(|h| (from..=to + BOSS_TAIL_MS).contains(&(t0 + h.t_ms)))
+                };
+                Some(BossFight {
+                    from_s: during().next()?.t_ms / 1000.0,
+                    to_s: during().next_back()?.t_ms / 1000.0,
+                    damage: during().map(|h| h.value as f64).sum(),
+                    hits: during().count() as u64,
+                })
             })
-            .filter(|b| b.to_s > b.from_s)
             .collect()
     }
 }
@@ -419,9 +438,6 @@ impl SessionRecorder {
         if !self.run.active {
             return;
         }
-        if info.boss {
-            self.boss(now_ms, true);
-        }
         let r = &mut self.run;
         if let Some(t) = info.tier {
             *r.tiers.entry(t).or_default() += 1;
@@ -444,9 +460,8 @@ impl SessionRecorder {
     /// it while the HUD is hidden, which says nothing about the fight.
     pub fn boss(&mut self, now_ms: f64, shows: bool) {
         if shows {
-            self.bosses.seen(now_ms, self.run.active);
-        } else if !self.run.active {
-            // In a Pit or Tower run the boss fight lasts until the run ends.
+            self.bosses.seen(now_ms);
+        } else {
             self.bosses.missing(now_ms);
         }
     }
@@ -495,15 +510,18 @@ impl SessionRecorder {
         self.record(c.hits.clone(), c)
     }
 
-    fn record(&self, hits: Vec<Hit>, c: &Current) -> Option<SessionRecord> {
+    fn record(&self, mut hits: Vec<Hit>, c: &Current) -> Option<SessionRecord> {
+        hits.sort_by(|a, b| a.t_ms.total_cmp(&b.t_ms));
         let duration_s = (c.last_hit - c.t0) / 1000.0;
-        if duration_s < self.min_duration_s || hits.is_empty() {
+        // A boss can die in seconds, or to one hit: keep it however short.
+        let bosses = self.bosses.within(c.t0, &hits);
+        if hits.is_empty() || (duration_s < self.min_duration_s && bosses.is_empty()) {
             return None;
         }
         let mut rec = build_record(hits, c.wall_t0_ms, duration_s, self.window_ms);
         rec.summary.overflow_hits = c.overflows;
         rec.details = c.details.clone();
-        rec.details.bosses = self.bosses.within(c.t0, duration_s);
+        rec.details.bosses = bosses;
         if self.run.active {
             self.run.describe(&mut rec, c.t0);
         }
@@ -675,11 +693,8 @@ pub fn build_record(
         duration_s,
         total,
         hits: hits.len() as u64,
-        avg_dps: if duration_s > 0.0 {
-            total as f64 / duration_s
-        } else {
-            0.0
-        },
+        // At least a second, so one lucky burst has no absurd average.
+        avg_dps: total as f64 / duration_s.max(1.0),
         peak_dps: peak,
         biggest_hit: biggest,
         label: String::new(),
@@ -771,13 +786,12 @@ mod tests {
         let mut r = SessionRecorder::new(10.0, 3.0, 5.0);
         r.hold = true;
         r.start_run(0.0);
-        let info = |floor, tier, boss| RunInfo {
+        let info = |floor, tier| RunInfo {
             floor: Some(floor),
             tier: Some(tier),
-            boss,
         };
-        r.run_info(0.0, &info(1, 100, false));
-        r.run_info(1000.0, &info(1, 100, false));
+        r.run_info(0.0, &info(1, 100));
+        r.run_info(1000.0, &info(1, 100));
         // Floor 1: hits from 2 s to 6 s.
         for t in [2000.0, 3000.0, 4000.0, 5000.0, 6000.0] {
             r.push(&[ev(t, 10)], t, 0);
@@ -792,10 +806,13 @@ mod tests {
         // Walks to the exit, loads from 10 s to 13 s, walks on.
         r.loading(10_000.0, true);
         r.loading(13_000.0, false);
-        r.run_info(13_500.0, &info(2, 10, false)); // misread tier
-        r.run_info(14_500.0, &info(2, 100, false));
-        r.run_info(15_500.0, &info(7, 100, false)); // misread floor
-        r.run_info(16_500.0, &info(2, 100, true));
+        r.run_info(13_500.0, &info(2, 10)); // misread tier
+        r.run_info(14_500.0, &info(2, 100));
+        r.run_info(15_500.0, &info(7, 100)); // misread floor
+        r.run_info(16_500.0, &info(2, 100));
+        r.boss(16_300.0, false);
+        r.boss(16_500.0, true);
+        r.boss(16_700.0, true);
         for t in [16_000.0, 17_000.0, 18_000.0] {
             r.push(&[ev(t, 100)], t, 0);
         }
@@ -809,8 +826,10 @@ mod tests {
         assert_eq!(
             d.bosses,
             vec![BossFight {
-                from_s: 14.5,
-                to_s: 16.0
+                from_s: 15.0,
+                to_s: 16.0,
+                damage: 200.0,
+                hits: 2
             }]
         );
         assert_eq!(d.deaths, vec![15.0]);
@@ -869,12 +888,50 @@ mod tests {
                 .map(|b| (b.from_s, b.to_s))
                 .collect()
         };
-        assert_eq!(fights(r.finish().unwrap()), vec![(0.0, 7.0), (18.0, 22.0)]);
+        assert_eq!(fights(r.finish().unwrap()), vec![(0.0, 6.0), (22.0, 22.0)]);
         // The next session has only the fight that is still going.
         hit(&mut r, 40_000.0);
         r.boss(42_000.0, true);
         hit(&mut r, 44_000.0);
         assert_eq!(fights(r.finish().unwrap()), vec![(0.0, 4.0)]);
+    }
+
+    #[test]
+    fn keeps_boss_fights_of_seconds() {
+        // Looks every 200 ms; the line shows from `from` until `to`.
+        let fight = |hits: &[(f64, i128)], from: f64, to: f64| {
+            let mut r = SessionRecorder::new(10.0, 3.0, 5.0);
+            let mut done = None;
+            for i in 0..100 {
+                let t = i as f64 * 200.0;
+                r.boss(t, t >= from && t < to);
+                let new: Vec<_> = hits
+                    .iter()
+                    .filter(|h| h.0 > t - 200.0 && h.0 <= t)
+                    .map(|h| ev(h.0, h.1))
+                    .collect();
+                done = r.push(&new, t, 0).or(done);
+            }
+            done.map(|d| (d.details.bosses, d.summary.avg_dps))
+        };
+        let boss = |from_s, to_s, damage, hits| BossFight {
+            from_s,
+            to_s,
+            damage,
+            hits,
+        };
+        // Two seconds, the first hit just before the line is read and the
+        // last one just after it goes.
+        let hits = [(1050.0, 100), (2000.0, 100), (3050.0, 200)];
+        let (b, dps) = fight(&hits, 1100.0, 3000.0).expect("saved");
+        assert_eq!(b, vec![boss(0.0, 2.0, 400.0, 3)]);
+        assert_eq!(dps, 200.0);
+        // One hit.
+        let (b, dps) = fight(&[(2000.0, 900)], 1100.0, 2100.0).expect("saved");
+        assert_eq!(b, vec![boss(0.0, 0.0, 900.0, 1)]);
+        assert_eq!(dps, 900.0);
+        // Two seconds without a boss are still too short to keep.
+        assert!(fight(&hits, 0.0, 0.0).is_none());
     }
 
     #[test]

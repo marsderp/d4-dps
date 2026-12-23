@@ -394,6 +394,10 @@ fn run(
         let (mut w, mut h) = (0, 0);
         let markers = config_dir.join("activities");
         let act = ActivityWorker::spawn(markers.clone(), cfg.templates_dir.clone());
+        let bosses = BossWorker::spawn(&markers);
+        let mut boss_looks = Vec::new();
+        let mut act_due = false;
+        let mut look_due = false;
         let mut vitals = d4dps_core::activity::ActivityDetector::load_dir(&markers)
             .ok()
             .and_then(|mut d| d.take_life_globe())
@@ -419,6 +423,7 @@ fn run(
         let mut panel_open = false;
         let mut activity_votes: std::collections::HashMap<String, u32> = Default::default();
         let mut last_full_req = Instant::now();
+        let mut last_look = Instant::now();
         let mut teach: Option<String> = None;
         let mut notice: Option<String> = recovered.then(|| {
             "Recovered a fight that was not saved when the app or Windows last closed.".to_string()
@@ -463,6 +468,7 @@ fn run(
                     Ok(Cmd::TeachActivity(name)) => {
                         teach = Some(name);
                         source.request_full();
+                        act_due = true;
                     }
                     Ok(Cmd::Reset) => {
                         let _ = recorder.finish(); // discard
@@ -513,9 +519,15 @@ fn run(
                     });
                 }
             }
+            if last_look.elapsed() >= BOSS_LOOK {
+                last_look = Instant::now();
+                source.request_full();
+                look_due = true;
+            }
             if last_full_req.elapsed() >= Duration::from_secs(1) {
                 last_full_req = Instant::now();
                 source.request_full();
+                act_due = true;
                 // Auto monitor: Diablo IV moved to another screen.
                 #[cfg(windows)]
                 {
@@ -531,7 +543,6 @@ fn run(
             let mut events = Vec::new();
             let mut loading = false;
             let mut run_info: Option<(f64, RunInfo)> = None;
-            let mut boss: Option<(f64, bool)> = None;
             let mut full_frame_seen = false;
             let mut new_overflows = 0u64;
             let mut hold_next: Option<bool> = None;
@@ -563,13 +574,18 @@ fn run(
                 full_frame_seen = full;
                 // Activity detection runs on its own thread (a wide search
                 // takes tens of ms); hand it a copy of the full frame.
-                if full && act.idle() {
+                if full && look_due {
+                    look_due = false;
+                    bosses.look(frame);
+                }
+                if full && act_due && act.idle() {
                     let job = ActJob {
                         frame: frame.clone(),
                         teach: teach.clone(),
                         roi: activity_roi,
                     };
                     if act.tx.try_send(job).is_ok() {
+                        act_due = false;
                         teach = None;
                     }
                 }
@@ -623,7 +639,6 @@ fn run(
                         }
                     }
                     ActResult::Run(t, info) => run_info = Some((t, info)),
-                    ActResult::Boss(t, shows) => boss = Some((t, shows)),
                     ActResult::Taught(t) => taught = Some(t),
                 }
             }
@@ -688,8 +703,12 @@ fn run(
             if let Some((t, info)) = run_info {
                 recorder.run_info(t, &info);
             }
-            if let Some((t, shows)) = boss {
-                recorder.boss(t, shows);
+            boss_looks.extend(bosses.rx.try_iter());
+            for (t, shows) in boss_looks.drain(..) {
+                // A panel covers the tracker.
+                if shows || !panel_open {
+                    recorder.boss(t, shows);
+                }
             }
             pipe.meter.hold = recorder.boss_holds(now_ms);
             if let Some(t) = taught.take() {
@@ -927,10 +946,49 @@ enum ActResult {
     Died(f64),
     /// Pit or Tower details in the frame taken at this time (ms).
     Run(f64, RunInfo),
-    /// Outside Pit and Tower: whether "Slay the <boss>" shows in the frame
-    /// taken at this time (ms). Only sent while the HUD shows.
-    Boss(f64, bool),
     Taught(Result<String, String>),
+}
+
+/// Time between looks for the boss line. Bosses can die in seconds.
+const BOSS_LOOK: Duration = Duration::from_millis(200);
+
+/// Background thread for the tracker's "Slay the <boss>" line. Separate from
+/// `ActivityWorker`, whose searches can take most of a second.
+struct BossWorker {
+    tx: Option<Sender<OwnedFrame>>,
+    /// Frame time (ms) and whether the line showed in it.
+    rx: Receiver<(f64, bool)>,
+}
+
+impl BossWorker {
+    fn spawn(dir: &Path) -> Self {
+        // No queue: a frame that comes while it is busy is skipped.
+        let (tx, frames) = crossbeam_channel::bounded::<OwnedFrame>(0);
+        let (out, rx) = crossbeam_channel::unbounded();
+        let watch = d4dps_core::activity::BossWatch::load_dir(dir)
+            .ok()
+            .flatten();
+        let tx = watch.map(|mut watch| {
+            std::thread::Builder::new()
+                .name("boss".into())
+                .spawn(move || {
+                    for f in frames {
+                        if let Some(shows) = watch.check(&f.view()) {
+                            let _ = out.send((f.t_ms, shows));
+                        }
+                    }
+                })
+                .expect("spawn boss thread");
+            tx
+        });
+        Self { tx, rx }
+    }
+
+    fn look(&self, frame: &OwnedFrame) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(frame.clone());
+        }
+    }
 }
 
 /// Background thread for HUD marker search and "Teach this activity".
@@ -986,17 +1044,13 @@ impl ActivityWorker {
                     } else {
                         Some(true)
                     };
-                    let in_run = found
-                        .as_ref()
-                        .is_some_and(|f| f.0 == "Pit" || f.0 == "Tower");
-                    if cleared {
-                        // The boss is down.
-                    } else if in_run {
-                        if let Some(d) = &digits {
-                            let _ = out.send(ActResult::Run(view.t_ms, det.run_info(&view, d)));
-                        }
-                    } else if hud == Some(true) {
-                        let _ = out.send(ActResult::Boss(view.t_ms, det.boss(&view)));
+                    if let Some(d) = &digits
+                        && !cleared
+                        && found
+                            .as_ref()
+                            .is_some_and(|f| f.0 == "Pit" || f.0 == "Tower")
+                    {
+                        let _ = out.send(ActResult::Run(view.t_ms, det.run_info(&view, d)));
                     }
                     let _ = out.send(ActResult::Detected(found, cleared, hud));
                     b.store(false, std::sync::atomic::Ordering::Relaxed);

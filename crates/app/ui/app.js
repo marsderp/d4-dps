@@ -64,7 +64,7 @@ function chart(node, W, H, series, { fmtY = fmt, fmtX = clock, xMax, yMax, refLi
   const ym = yt[yt.length - 1] || 1;
   const X = (x) => L + (x / xm) * (W - L - R);
   const Y = (y) => H - B - (y / ym) * (H - B - Tp);
-  for (const b of bands) node.append(svg("rect", { x: X(b.fromS), y: Tp, width: Math.max(0, X(Math.min(b.toS, xm)) - X(b.fromS)), height: H - B - Tp, fill: "#E5484D", opacity: 0.1 }));
+  for (const b of bands) node.append(svg("rect", { x: X(b.fromS), y: Tp, width: Math.max(3, X(Math.min(b.toS, xm)) - X(b.fromS)), height: H - B - Tp, fill: "#E5484D", opacity: 0.1 }));
   for (const v of yt) {
     // No data yet: only the zero line, not made-up "1, 1" labels.
     if (!(ymRaw > 0) && v > 0) continue;
@@ -366,7 +366,7 @@ async function loadDetail(id) {
     ...sessionMarks(x),
     hover: (t) => {
       const p = at.get(t), sp = x.spans.find((q) => t >= q.fromS && t < q.toS), f = floorAt(x, t);
-      return [[clock(t), [f && `Floor ${f.floor}`, sp && PHASES[sp.phase].name, x.bosses.some((b) => t >= b.fromS && t <= b.toS) && "Boss"].filter(Boolean).join(" · ")],
+      return [[clock(t), [f && `Floor ${f.floor}`, sp && PHASES[sp.phase].name, x.bosses.some((b) => t >= Math.floor(b.fromS) && t <= Math.ceil(b.toS)) && "Boss"].filter(Boolean).join(" · ")],
         ...(p ? [[fmt(p.dps), "DPS"], [fmt(p.cumulative), "total damage"]] : [])];
     },
   });
@@ -400,13 +400,12 @@ function runPanels(d) {
       ...(x.spans.length ? [stat("Walking", clock(walk), `${pct(walk / s.durationS)} of the run`)] : [])));
   }
   if (x.floors.length || x.bosses.length) {
-    const upTo = (t) => { const p = d.timeline.findLast((q) => q.tS <= t); return p ? p.cumulative : 0; };
-    const line = (name, from, to, dmg, w) => el("tr", {}, el("td", {}, name), el("td", { class: "num" }, clock(to - from)), el("td", { class: "num" }, fmt(dmg)), el("td", { class: "num" }, fmt(to > from ? dmg / (to - from) : 0)), x.spans.length ? el("td", { class: "num" }, clock(w)) : null);
+    const line = (name, from, to, dmg, w) => el("tr", {}, el("td", {}, name), el("td", { class: "num" }, to - from < 0.05 ? "One hit" : to - from < 10 ? `${(to - from).toFixed(1)} s` : clock(to - from)), el("td", { class: "num" }, fmt(dmg)), el("td", { class: "num" }, fmt(dmg / Math.max(1, to - from))), x.spans.length ? el("td", { class: "num" }, clock(w)) : null);
     const walked = (from, to) => x.spans.filter((p) => p.phase === "walk").reduce((n, p) => n + Math.max(0, Math.min(p.toS, to) - Math.max(p.fromS, from)), 0);
     out.push(el("div", { class: "panel" }, el("h2", {}, x.floors.length ? "Floors" : "Boss fights"), el("table", {},
       el("tr", {}, ...["", "Time", "Damage", "Average DPS", ...(x.spans.length ? ["Walking"] : [])].map((h) => el("th", {}, h))),
       ...x.floors.map((f) => line(`Floor ${f.floor}`, f.fromS, f.toS, f.damage, f.walkS)),
-      ...x.bosses.map((b, i) => line(x.bosses.length > 1 ? `Boss fight ${i + 1}` : "Boss fight", b.fromS, b.toS, (b.toS >= s.durationS ? s.totalF : upTo(b.toS)) - (b.fromS > 0 ? upTo(b.fromS) : 0), walked(b.fromS, b.toS))))));
+      ...x.bosses.map((b, i) => line(x.bosses.length > 1 ? `Boss fight ${i + 1}` : "Boss fight", b.fromS, b.toS, b.damage, walked(b.fromS, b.toS))))));
   }
   if (x.vitals && (x.taken.length || x.deaths.length)) {
     const c = svg("svg", { width: "100%", height: 130, viewBox: "0 0 640 130", preserveAspectRatio: "none", role: "img", "aria-label": "Life lost over time" });
@@ -521,7 +520,7 @@ const SETTINGS = [
   ["Sessions", [
     ["sessionIdleS", "End fight after", "Seconds without hits before a fight ends. Pit, Tower, Nightmare Dungeon, Echoing Hatred and Helltide stay one session until cleared or left. A boss fight can pause for up to a minute.", "sec", { min: 2, max: 120 }],
     ["rollingWindowS", "Rolling DPS window", "Seconds of damage averaged for the live DPS number.", "sec", { min: 1, max: 30 }],
-    ["minSessionS", "Shortest saved fight", "Fights shorter than this are not saved.", "sec", { min: 0, max: 60 }],
+    ["minSessionS", "Shortest saved fight", "Fights shorter than this are not saved, except boss fights.", "sec", { min: 0, max: 60 }],
   ]],
   ["Overlay", [
     ["overlayEnabled", "Show in-game overlay", "Shown only while Diablo IV is focused. Needs borderless windowed mode.", "bool"],
