@@ -691,6 +691,7 @@ fn run(
             if let Some((t, shows)) = boss {
                 recorder.boss(t, shows);
             }
+            pipe.meter.hold = recorder.boss_holds(now_ms);
             if let Some(t) = taught.take() {
                 notice = Some(match t {
                     Ok(n) => format!("Saved the HUD marker for {n}"),

@@ -130,6 +130,9 @@ const MIN_LOAD_MS: f64 = 500.0;
 /// The boss line must be gone this long before the fight is over.
 const BOSS_GONE_MS: f64 = 3000.0;
 
+/// Longest pause in the hits that a boss line bridges.
+const BOSS_HOLD_MS: f64 = 60_000.0;
+
 /// Biggest hit over median hit at which a session is marked as having an
 /// outlier (a bug or an extreme proc), for context in comparisons.
 pub const OUTLIER_RATIO: u128 = 100;
@@ -275,6 +278,17 @@ impl SessionRecorder {
         self.current.is_some()
     }
 
+    /// The boss line shows, so a pause in the hits (an immune phase) does not
+    /// end the session. A line that stays up with no fight, such as a quest,
+    /// holds it for `BOSS_HOLD_MS` at most.
+    pub fn boss_holds(&self, now_ms: f64) -> bool {
+        self.bosses.open.is_some_and(|o| o.sure)
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|c| now_ms - c.last_hit <= BOSS_HOLD_MS)
+    }
+
     /// Feed events from one frame. `now_ms` is the pipeline clock and
     /// `wall_now_ms` the Unix time for the same instant. Returns a finished
     /// session if the gap before this frame's hits (or now) ended one.
@@ -287,6 +301,7 @@ impl SessionRecorder {
         let mut finished = None;
         if let Some(c) = &self.current
             && !self.hold
+            && !self.boss_holds(now_ms)
             && now_ms - c.last_hit > self.idle_ms
         {
             finished = self.finish();
@@ -860,6 +875,31 @@ mod tests {
         r.boss(42_000.0, true);
         hit(&mut r, 44_000.0);
         assert_eq!(fights(r.finish().unwrap()), vec![(0.0, 4.0)]);
+    }
+
+    #[test]
+    fn boss_line_pauses_the_idle_cutoff() {
+        let start = || {
+            let mut r = SessionRecorder::new(10.0, 3.0, 5.0);
+            r.boss(0.0, true);
+            r.boss(1000.0, true);
+            r.push(&[ev(0.0, 5), ev(5000.0, 5)], 5000.0, 0);
+            r
+        };
+        // An immune phase of 25 s, then the boss dies.
+        let mut r = start();
+        assert!(r.push(&[], 25_000.0, 0).is_none());
+        assert!(r.push(&[ev(30_000.0, 5)], 30_000.0, 0).is_none());
+        r.boss(31_000.0, false);
+        r.boss(34_000.0, false);
+        assert!(r.push(&[], 39_000.0, 0).is_none());
+        let done = r.push(&[], 41_000.0, 0).expect("cutoff after the boss");
+        assert_eq!(done.summary.hits, 3);
+        // A line that stays up does not hold the session for good.
+        let mut r = start();
+        assert!(r.push(&[], 64_000.0, 0).is_none());
+        let done = r.push(&[], 66_000.0, 0).expect("cutoff after a minute");
+        assert!((done.summary.duration_s - 5.0).abs() < 1e-9);
     }
 
     #[test]

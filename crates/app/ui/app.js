@@ -519,7 +519,7 @@ const SETTINGS = [
     ["countWhite", "Count white numbers", "White numbers can be your biggest hits. Turn off if numbers that aren't yours get counted.", "bool"],
   ]],
   ["Sessions", [
-    ["sessionIdleS", "End fight after", "Seconds without hits before a fight ends. Pit, Tower, Nightmare Dungeon, Echoing Hatred and Helltide stay one session until cleared or left.", "sec", { min: 2, max: 120 }],
+    ["sessionIdleS", "End fight after", "Seconds without hits before a fight ends. Pit, Tower, Nightmare Dungeon, Echoing Hatred and Helltide stay one session until cleared or left. A boss fight can pause for up to a minute.", "sec", { min: 2, max: 120 }],
     ["rollingWindowS", "Rolling DPS window", "Seconds of damage averaged for the live DPS number.", "sec", { min: 1, max: 30 }],
     ["minSessionS", "Shortest saved fight", "Fights shorter than this are not saved.", "sec", { min: 0, max: 60 }],
   ]],
