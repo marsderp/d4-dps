@@ -399,7 +399,7 @@ fn run(
             .and_then(|mut d| d.take_life_globe())
             .map(Vitals::new);
         let mut vital_events = Vec::new();
-        // The Pit or Tower run being logged (floors, boss, walking).
+        // The Pit or Tower run being logged (floors, tier, walking).
         let mut logged: Option<String> = None;
         let mut activity: Option<String> = None;
         // Last whole-run activity seen and when: menus, the map and loading
@@ -531,6 +531,7 @@ fn run(
             let mut events = Vec::new();
             let mut loading = false;
             let mut run_info: Option<(f64, RunInfo)> = None;
+            let mut boss: Option<(f64, bool)> = None;
             let mut full_frame_seen = false;
             let mut new_overflows = 0u64;
             let mut hold_next: Option<bool> = None;
@@ -622,6 +623,7 @@ fn run(
                         }
                     }
                     ActResult::Run(t, info) => run_info = Some((t, info)),
+                    ActResult::Boss(t, shows) => boss = Some((t, shows)),
                     ActResult::Taught(t) => taught = Some(t),
                 }
             }
@@ -671,20 +673,23 @@ fn run(
                 }
                 recorder.hold = run.is_some();
             }
-            // Floors, boss and walking are logged for Pit and Tower runs only.
+            // Floors, tier and walking are logged for Pit and Tower runs only.
             let to_log = run
                 .as_ref()
                 .map(|r| r.name.clone())
                 .filter(|n| n == "Pit" || n == "Tower");
             if to_log != logged {
                 match to_log {
-                    Some(_) => recorder.start_run(),
-                    None => recorder.end_run(),
+                    Some(_) => recorder.start_run(now_ms),
+                    None => recorder.end_run(now_ms),
                 }
                 logged = to_log;
             }
             if let Some((t, info)) = run_info {
                 recorder.run_info(t, &info);
+            }
+            if let Some((t, shows)) = boss {
+                recorder.boss(t, shows);
             }
             if let Some(t) = taught.take() {
                 notice = Some(match t {
@@ -921,6 +926,9 @@ enum ActResult {
     Died(f64),
     /// Pit or Tower details in the frame taken at this time (ms).
     Run(f64, RunInfo),
+    /// Outside Pit and Tower: whether "Slay the <boss>" shows in the frame
+    /// taken at this time (ms). Only sent while the HUD shows.
+    Boss(f64, bool),
     Taught(Result<String, String>),
 }
 
@@ -977,13 +985,17 @@ impl ActivityWorker {
                     } else {
                         Some(true)
                     };
-                    if let Some(d) = &digits
-                        && !cleared
-                        && found
-                            .as_ref()
-                            .is_some_and(|f| f.0 == "Pit" || f.0 == "Tower")
-                    {
-                        let _ = out.send(ActResult::Run(view.t_ms, det.run_info(&view, d)));
+                    let in_run = found
+                        .as_ref()
+                        .is_some_and(|f| f.0 == "Pit" || f.0 == "Tower");
+                    if cleared {
+                        // The boss is down.
+                    } else if in_run {
+                        if let Some(d) = &digits {
+                            let _ = out.send(ActResult::Run(view.t_ms, det.run_info(&view, d)));
+                        }
+                    } else if hud == Some(true) {
+                        let _ = out.send(ActResult::Boss(view.t_ms, det.boss(&view)));
                     }
                     let _ = out.send(ActResult::Detected(found, cleared, hud));
                     b.store(false, std::sync::atomic::Ordering::Relaxed);

@@ -53,9 +53,9 @@ function ticks(max, n = 3) {
 
 // Line chart. series: [{points:[[x,y]], color}], fmtY for labels.
 // lines: [{x, label, color, row, dash}] vertical markers, labeled at the top.
-// band: {from, to} shaded stretch. strip: phase spans drawn on the baseline.
+// bands: [{fromS, toS}] shaded stretches. strip: phase spans drawn on the baseline.
 // bars: series are drawn as thin bars instead of lines.
-function chart(node, W, H, series, { fmtY = fmt, fmtX = clock, xMax, yMax, refLine, lines = [], band, strip = [], bars = false, hover } = {}) {
+function chart(node, W, H, series, { fmtY = fmt, fmtX = clock, xMax, yMax, refLine, lines = [], bands = [], strip = [], bars = false, hover } = {}) {
   node.replaceChildren();
   const L = 54, R = 10, Tp = 10, B = 26;
   const xm = xMax ?? Math.max(1, ...series.flatMap((s) => s.points.map((p) => p[0])));
@@ -64,7 +64,7 @@ function chart(node, W, H, series, { fmtY = fmt, fmtX = clock, xMax, yMax, refLi
   const ym = yt[yt.length - 1] || 1;
   const X = (x) => L + (x / xm) * (W - L - R);
   const Y = (y) => H - B - (y / ym) * (H - B - Tp);
-  if (band) node.append(svg("rect", { x: X(band.from), y: Tp, width: Math.max(0, X(band.to) - X(band.from)), height: H - B - Tp, fill: "#E5484D", opacity: 0.1 }));
+  for (const b of bands) node.append(svg("rect", { x: X(b.fromS), y: Tp, width: Math.max(0, X(Math.min(b.toS, xm)) - X(b.fromS)), height: H - B - Tp, fill: "#E5484D", opacity: 0.1 }));
   for (const v of yt) {
     // No data yet: only the zero line, not made-up "1, 1" labels.
     if (!(ymRaw > 0) && v > 0) continue;
@@ -146,13 +146,13 @@ function eventLines(d, tag, color, row = 0) {
   const name = (t) => (tag ? `${tag} ${t}` : t);
   return [
     ...d.floors.filter((f) => !tag || f.fromS > 0).map((f) => ({ x: f.fromS, label: name(`Floor ${f.floor}`), color: color || EVENT, dash: true, row })),
-    ...(d.bossS != null ? [{ x: d.bossS, label: name("Boss"), color: color || DEATH, dash: true, row: row + 1 }] : []),
+    ...d.bosses.map((b) => ({ x: b.fromS, label: name("Boss"), color: color || DEATH, dash: true, row: row + 1 })),
     ...d.deaths.map((x) => ({ x, label: name("✕ Death"), color: color || DEATH, row: row + 2 })),
   ];
 }
-const sessionMarks = (d, durationS) => ({
+const sessionMarks = (d) => ({
   lines: eventLines(d),
-  band: d.bossS != null ? { from: d.bossS, to: durationS } : null,
+  bands: d.bosses,
   strip: d.spans,
 });
 
@@ -204,7 +204,7 @@ function renderLast(l) {
   if (lastDrawn !== s.id) {
     lastDrawn = s.id;
     $("chart-k").textContent = "DPS over the run";
-    chart($("spark"), 570, 190, [{ points: last.timeline.map((p) => [p.tS, p.dps]), color: "#F2A33A" }], sessionMarks(last.details, s.durationS));
+    chart($("spark"), 570, 190, [{ points: last.timeline.map((p) => [p.tS, p.dps]), color: "#F2A33A" }], sessionMarks(last.details));
   }
   vitalsNote(s.lifeTaken, s.deaths);
 }
@@ -363,10 +363,10 @@ async function loadDetail(id) {
   const x = d.details;
   const at = new Map(d.timeline.map((p) => [p.tS, p]));
   chart(chartSvg, 640, 240, [{ points: d.timeline.map((p) => [p.tS, p[detailMetric]]), color: "#F2A33A" }], {
-    ...sessionMarks(x, s.durationS),
+    ...sessionMarks(x),
     hover: (t) => {
       const p = at.get(t), sp = x.spans.find((q) => t >= q.fromS && t < q.toS), f = floorAt(x, t);
-      return [[clock(t), [f && `Floor ${f.floor}`, sp && PHASES[sp.phase].name, x.bossS != null && t >= x.bossS && "Boss"].filter(Boolean).join(" · ")],
+      return [[clock(t), [f && `Floor ${f.floor}`, sp && PHASES[sp.phase].name, x.bosses.some((b) => t >= b.fromS && t <= b.toS) && "Boss"].filter(Boolean).join(" · ")],
         ...(p ? [[fmt(p.dps), "DPS"], [fmt(p.cumulative), "total damage"]] : [])];
     },
   });
@@ -385,7 +385,7 @@ async function loadDetail(id) {
 const phaseLegend = (x) => x.spans.length
   ? el("div", { class: "phases" }, ...Object.entries(PHASES).filter(([k]) => k !== "dead" || phaseTime(x, k) > 0).map(([k, p]) => el("span", {}, el("i", { style: `background:${p.color}` }), `${p.name} `, el("b", { class: "num" }, clock(phaseTime(x, k))))))
   : null;
-// Deaths and damage taken, and for Pit and Tower the floors and the boss.
+// Deaths, damage taken and boss fights, and the floors for Pit and Tower.
 function runPanels(d) {
   const s = d.session, x = d.details, out = [];
   const barrier = x.taken.reduce((n, t) => n + t.barrier, 0);
@@ -399,14 +399,14 @@ function runPanels(d) {
         stat("Worst burst taken", worst ? pct(worst.life) : "–", worst ? `of max life, at ${clock(worst.tS)}` : "no life lost")] : []),
       ...(x.spans.length ? [stat("Walking", clock(walk), `${pct(walk / s.durationS)} of the run`)] : [])));
   }
-  if (x.floors.length || x.bossS != null) {
+  if (x.floors.length || x.bosses.length) {
     const upTo = (t) => { const p = d.timeline.findLast((q) => q.tS <= t); return p ? p.cumulative : 0; };
-    const line = (name, from, to, dmg, w) => el("tr", {}, el("td", {}, name), el("td", { class: "num" }, clock(to - from)), el("td", { class: "num" }, fmt(dmg)), el("td", { class: "num" }, fmt(to > from ? dmg / (to - from) : 0)), el("td", { class: "num" }, clock(w)));
-    const bossWalk = x.spans.filter((p) => p.phase === "walk").reduce((n, p) => n + Math.max(0, p.toS - Math.max(p.fromS, x.bossS ?? 0)), 0);
-    out.push(el("div", { class: "panel" }, el("h2", {}, "Floors"), el("table", {},
-      el("tr", {}, ...["", "Time", "Damage", "Average DPS", "Walking"].map((h) => el("th", {}, h))),
+    const line = (name, from, to, dmg, w) => el("tr", {}, el("td", {}, name), el("td", { class: "num" }, clock(to - from)), el("td", { class: "num" }, fmt(dmg)), el("td", { class: "num" }, fmt(to > from ? dmg / (to - from) : 0)), x.spans.length ? el("td", { class: "num" }, clock(w)) : null);
+    const walked = (from, to) => x.spans.filter((p) => p.phase === "walk").reduce((n, p) => n + Math.max(0, Math.min(p.toS, to) - Math.max(p.fromS, from)), 0);
+    out.push(el("div", { class: "panel" }, el("h2", {}, x.floors.length ? "Floors" : "Boss fights"), el("table", {},
+      el("tr", {}, ...["", "Time", "Damage", "Average DPS", ...(x.spans.length ? ["Walking"] : [])].map((h) => el("th", {}, h))),
       ...x.floors.map((f) => line(`Floor ${f.floor}`, f.fromS, f.toS, f.damage, f.walkS)),
-      x.bossS != null ? line("Boss fight", x.bossS, s.durationS, s.totalF - upTo(x.bossS), bossWalk) : null)));
+      ...x.bosses.map((b, i) => line(x.bosses.length > 1 ? `Boss fight ${i + 1}` : "Boss fight", b.fromS, b.toS, (b.toS >= s.durationS ? s.totalF : upTo(b.toS)) - (b.fromS > 0 ? upTo(b.fromS) : 0), walked(b.fromS, b.toS))))));
   }
   if (x.vitals && (x.taken.length || x.deaths.length)) {
     const c = svg("svg", { width: "100%", height: 130, viewBox: "0 0 640 130", preserveAspectRatio: "none", role: "img", "aria-label": "Life lost over time" });

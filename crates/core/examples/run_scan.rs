@@ -22,7 +22,14 @@ fn main() {
                 .markers
                 .iter()
                 .filter(|m| m.spec.readout.is_some())
-                .map(|m| format!("{}={:.2}", m.spec.name, m.score(&f.view())))
+                .map(|m| {
+                    let v = f.view();
+                    let s = m.score(&v);
+                    match m.locate(&v) {
+                        Some(r) => format!("{}={s:.2}/{:.2}", m.spec.name, m.weaker_half(&v, r)),
+                        None => format!("{}={s:.2}", m.spec.name),
+                    }
+                })
                 .collect();
             println!("{p}: {info:?} {read:?} [{}]", scores.join(" "));
         }

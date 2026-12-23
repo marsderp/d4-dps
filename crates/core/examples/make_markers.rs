@@ -283,11 +283,13 @@ fn readouts(shots: &Path, out: &Path) {
             tracker,
             0.75,
         ),
-        // Replaces "Slay enemies to summon a Guardian" once the boss is up.
+        // Start of "Slay the Boss" (Pit) and "Slay the Echo of Mephisto":
+        // the name after it changes, and moves it, as the line is right
+        // aligned.
         (
-            "Slay the Boss",
+            "Slay the",
             "pit_boss.png",
-            (3229.0, 551.0, 148.0, 27.0),
+            (3229.0, 551.0, 92.0, 27.0),
             Anchor::Right,
             Readout::Boss,
             tracker,

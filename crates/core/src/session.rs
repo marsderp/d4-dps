@@ -91,6 +91,14 @@ pub struct Floor {
     pub walk_s: f64,
 }
 
+/// A stretch with "Slay the <boss>" in the tracker.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BossFight {
+    pub from_s: f64,
+    pub to_s: f64,
+}
+
 /// What happened during a session besides the hits. Times are seconds since
 /// the first hit.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -104,8 +112,8 @@ pub struct Details {
     pub spans: Vec<Span>,
     pub floors: Vec<Floor>,
     pub tier: Option<u32>,
-    /// The boss fight, which lasts until the run ends.
-    pub boss_s: Option<f64>,
+    /// Boss fights, in any session.
+    pub bosses: Vec<BossFight>,
 }
 
 impl Details {
@@ -118,6 +126,9 @@ impl Details {
 pub const WALK_GAP_S: f64 = 2.0;
 /// HUD gone shorter than this is not a loading screen.
 const MIN_LOAD_MS: f64 = 500.0;
+
+/// The boss line must be gone this long before the fight is over.
+const BOSS_GONE_MS: f64 = 3000.0;
 
 /// Biggest hit over median hit at which a session is marked as having an
 /// outlier (a bug or an extreme proc), for context in comparisons.
@@ -142,6 +153,81 @@ pub struct SessionRecorder {
     pub hold: bool,
     current: Option<Current>,
     run: RunLog,
+    bosses: BossLog,
+}
+
+/// Boss fights as read from the tracker (pipeline clock). Kept outside the
+/// session, since the line can show before the first hit.
+#[derive(Clone, Default)]
+struct BossLog {
+    /// (start, end), oldest first.
+    done: Vec<(f64, f64)>,
+    open: Option<OpenBoss>,
+}
+
+#[derive(Clone, Copy)]
+struct OpenBoss {
+    from: f64,
+    /// Seen twice, or during a Pit or Tower run.
+    sure: bool,
+    /// When the line was first missing, if it is.
+    gone: Option<f64>,
+}
+
+impl BossLog {
+    fn seen(&mut self, now_ms: f64, sure: bool) {
+        match &mut self.open {
+            Some(o) => {
+                o.sure = true;
+                o.gone = None;
+            }
+            None => {
+                self.open = Some(OpenBoss {
+                    from: now_ms,
+                    sure,
+                    gone: None,
+                })
+            }
+        }
+    }
+
+    fn missing(&mut self, now_ms: f64) {
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        if !o.sure {
+            self.open = None; // seen once: a misread
+        } else if now_ms - *o.gone.get_or_insert(now_ms) >= BOSS_GONE_MS {
+            self.close(now_ms);
+        }
+    }
+
+    fn close(&mut self, now_ms: f64) {
+        if let Some(o) = self.open.take()
+            && o.sure
+        {
+            self.done.push((o.from, o.gone.unwrap_or(now_ms)));
+        }
+    }
+
+    /// Fights within a session of `end` seconds that started at `t0`.
+    fn within(&self, t0: f64, end: f64) -> Vec<BossFight> {
+        let rel = |t: f64| ((t - t0) / 1000.0).clamp(0.0, end);
+        let open = self
+            .open
+            .filter(|o| o.sure)
+            .map(|o| (o.from, o.gone.unwrap_or(f64::MAX)));
+        self.done
+            .iter()
+            .copied()
+            .chain(open)
+            .map(|(a, b)| BossFight {
+                from_s: rel(a),
+                to_s: rel(b),
+            })
+            .filter(|b| b.to_s > b.from_s)
+            .collect()
+    }
 }
 
 /// Pit or Tower run as read from the HUD (pipeline clock). Kept outside the
@@ -154,7 +240,6 @@ struct RunLog {
     /// A floor number seen once; it counts when seen again.
     next_floor: Option<(f64, u32)>,
     tiers: std::collections::BTreeMap<u32, u32>,
-    boss: Option<f64>,
     loads: Vec<(f64, f64)>,
     load_start: Option<f64>,
     /// Deaths until the HUD came back.
@@ -182,6 +267,7 @@ impl SessionRecorder {
             window_ms: window_s as f64 * 1000.0,
             current: None,
             run: RunLog::default(),
+            bosses: BossLog::default(),
         }
     }
 
@@ -298,30 +384,32 @@ impl SessionRecorder {
         }
     }
 
-    /// A Pit or Tower run started. Its floor, tier and boss are kept until
+    /// A Pit or Tower run started. Its floor and tier are kept until
     /// `end_run`.
-    pub fn start_run(&mut self) {
+    pub fn start_run(&mut self, now_ms: f64) {
+        self.bosses.close(now_ms);
         self.run = RunLog {
             active: true,
             ..Default::default()
         };
     }
 
-    pub fn end_run(&mut self) {
+    pub fn end_run(&mut self, now_ms: f64) {
+        self.bosses.close(now_ms);
         self.run = RunLog::default();
     }
 
     /// What the HUD showed at `now_ms` during a run.
     pub fn run_info(&mut self, now_ms: f64, info: &RunInfo) {
-        let r = &mut self.run;
-        if !r.active {
+        if !self.run.active {
             return;
         }
+        if info.boss {
+            self.boss(now_ms, true);
+        }
+        let r = &mut self.run;
         if let Some(t) = info.tier {
             *r.tiers.entry(t).or_default() += 1;
-        }
-        if info.boss {
-            r.boss.get_or_insert(now_ms);
         }
         // Floors only go up. Two reads in a row rule out a misread digit.
         match info.floor {
@@ -334,6 +422,17 @@ impl SessionRecorder {
             },
             Some(_) => r.next_floor = None,
             None => {}
+        }
+    }
+
+    /// Whether the tracker showed "Slay the <boss>" at `now_ms`. Don't call
+    /// it while the HUD is hidden, which says nothing about the fight.
+    pub fn boss(&mut self, now_ms: f64, shows: bool) {
+        if shows {
+            self.bosses.seen(now_ms, self.run.active);
+        } else if !self.run.active {
+            // In a Pit or Tower run the boss fight lasts until the run ends.
+            self.bosses.missing(now_ms);
         }
     }
 
@@ -369,7 +468,9 @@ impl SessionRecorder {
     pub fn finish(&mut self) -> Option<SessionRecord> {
         let mut c = self.current.take()?;
         let hits = std::mem::take(&mut c.hits);
-        self.record(hits, &c)
+        let rec = self.record(hits, &c);
+        self.bosses.done.clear();
+        rec
     }
 
     /// The session so far, as `finish` would save it, without ending it
@@ -387,6 +488,7 @@ impl SessionRecorder {
         let mut rec = build_record(hits, c.wall_t0_ms, duration_s, self.window_ms);
         rec.summary.overflow_hits = c.overflows;
         rec.details = c.details.clone();
+        rec.details.bosses = self.bosses.within(c.t0, duration_s);
         if self.run.active {
             self.run.describe(&mut rec, c.t0);
         }
@@ -395,7 +497,7 @@ impl SessionRecorder {
 }
 
 impl RunLog {
-    /// Fill in tier, floors, boss and spans of a record whose first hit was
+    /// Fill in tier, floors and spans of a record whose first hit was
     /// at `t0`.
     fn describe(&self, rec: &mut SessionRecord, t0: f64) {
         let end = rec.summary.duration_s;
@@ -412,7 +514,6 @@ impl RunLog {
         let d = &mut rec.details;
         d.spans = spans(&rec.hits, &loads, &downs, end);
         d.tier = self.tiers.iter().max_by_key(|(_, n)| **n).map(|(t, _)| *t);
-        d.boss_s = self.boss.map(rel).filter(|t| *t < end);
         // A floor starts when its loading screen ends; the number is read
         // up to a second or two later.
         let starts: Vec<(f64, u32)> = self
@@ -654,7 +755,7 @@ mod tests {
     fn pit_run_details() {
         let mut r = SessionRecorder::new(10.0, 3.0, 5.0);
         r.hold = true;
-        r.start_run();
+        r.start_run(0.0);
         let info = |floor, tier, boss| RunInfo {
             floor: Some(floor),
             tier: Some(tier),
@@ -690,7 +791,13 @@ mod tests {
         r.vitals(17_800.0, true, &[]);
         let d = r.finish().unwrap().details;
         assert_eq!(d.tier, Some(100));
-        assert_eq!(d.boss_s, Some(14.5));
+        assert_eq!(
+            d.bosses,
+            vec![BossFight {
+                from_s: 14.5,
+                to_s: 16.0
+            }]
+        );
         assert_eq!(d.deaths, vec![15.0]);
         assert_eq!(d.taken[0].t_s, 2.0);
         let s: Vec<_> = d
@@ -719,6 +826,40 @@ mod tests {
             f,
             vec![(1, 0.0, 11.0, 50.0, 4.0), (2, 11.0, 16.0, 300.0, 3.0)]
         );
+    }
+
+    #[test]
+    fn boss_fights_outside_runs() {
+        let mut r = SessionRecorder::new(10.0, 3.0, 5.0);
+        let hit = |r: &mut SessionRecorder, t: f64| r.push(&[ev(t, 10)], t, 0);
+        r.boss(500.0, true); // before the first hit
+        r.boss(1500.0, true);
+        hit(&mut r, 2000.0);
+        r.boss(5000.0, false); // hidden for a moment
+        r.boss(6000.0, true);
+        hit(&mut r, 8000.0);
+        r.boss(9000.0, false);
+        r.boss(10_000.0, false);
+        r.boss(12_000.0, false); // over since 9 s
+        r.boss(13_000.0, true); // seen once: a misread
+        r.boss(14_000.0, false);
+        hit(&mut r, 16_000.0);
+        r.boss(20_000.0, true); // the next boss, still up at the end
+        r.boss(21_000.0, true);
+        hit(&mut r, 24_000.0);
+        let fights = |rec: SessionRecord| -> Vec<_> {
+            rec.details
+                .bosses
+                .iter()
+                .map(|b| (b.from_s, b.to_s))
+                .collect()
+        };
+        assert_eq!(fights(r.finish().unwrap()), vec![(0.0, 7.0), (18.0, 22.0)]);
+        // The next session has only the fight that is still going.
+        hit(&mut r, 40_000.0);
+        r.boss(42_000.0, true);
+        hit(&mut r, 44_000.0);
+        assert_eq!(fights(r.finish().unwrap()), vec![(0.0, 4.0)]);
     }
 
     #[test]

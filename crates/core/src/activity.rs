@@ -19,6 +19,10 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// Both halves of the boss marker must score this: "Slay the", not
+/// "Slay enemies to summon a Guardian".
+const BOSS_HALF: f32 = 0.7;
+
 /// Crops are compared at this width (height keeps the aspect ratio).
 const CMP_W: usize = 96;
 
@@ -87,7 +91,7 @@ pub enum Readout {
     Floor,
     /// "(Tier" in the tracker; the tier number follows.
     Tier,
-    /// The tracker's "Slay the Boss" line.
+    /// The start of the tracker's "Slay the <boss>" line.
     Boss,
     /// The skull over "You have died".
     Death,
@@ -218,6 +222,31 @@ impl Marker {
         let r = self.last.get()?;
         let m = 0.15 * r.3.max(r.2 * 0.1);
         Some(self.match_fine(frame, r, m).1)
+    }
+
+    /// Lower score of the marker's left and right half at `r`. A line that
+    /// shares only its first word scores well as a whole but not here.
+    pub fn weaker_half(&self, frame: &Frame, r: RectF) -> f32 {
+        let half = self.w / 2;
+        let step = r.2 / self.w as f32;
+        let score = |x0: usize, w: usize| {
+            let mut t: Vec<f32> = (0..self.h)
+                .flat_map(|y| &self.gray[y * self.w + x0..y * self.w + x0 + w])
+                .copied()
+                .collect();
+            zero_mean(&mut t);
+            // One template pixel of play each way.
+            let area = (
+                r.0 + (x0 as f32 - 1.0) * step,
+                r.1 - step,
+                (w + 2) as f32 * step,
+                r.3 + 2.0 * step,
+            );
+            sample_gray(frame, area, w + 2, self.h + 2).map_or(-1.0, |img| {
+                best_match(&img, w + 2, self.h + 2, &t, w, self.h).0
+            })
+        };
+        score(0, half).min(score(half, self.w - half))
     }
 
     /// Full search over the region and scale range; remembers the best spot.
@@ -538,10 +567,16 @@ impl ActivityDetector {
         RunInfo {
             floor: number(Readout::Floor),
             tier: number(Readout::Tier),
-            boss: self
-                .readouts(Readout::Boss)
-                .any(|m| m.score(frame) >= m.spec.threshold),
+            boss: self.boss(frame),
         }
+    }
+
+    /// The tracker's "Slay the <boss>" line shows.
+    pub fn boss(&self, frame: &Frame) -> bool {
+        self.readouts(Readout::Boss).any(|m| {
+            m.locate(frame)
+                .is_some_and(|r| m.weaker_half(frame, r) >= BOSS_HALF)
+        })
     }
 
     /// Full search for every marker (tests, one-off screenshots).
