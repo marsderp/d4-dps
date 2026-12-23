@@ -13,9 +13,15 @@
 //! `teach` makes both from the current screen.
 
 use crate::frame::Frame;
+use crate::glyph::GlyphSet;
+use crate::readout::number_after;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+/// Both halves of the boss marker must score this: "Slay the", not
+/// "Slay enemies to summon a Guardian".
+const BOSS_HALF: f32 = 0.7;
 
 /// Crops are compared at this width (height keeps the aspect ratio).
 const CMP_W: usize = 96;
@@ -69,6 +75,33 @@ pub struct MarkerSpec {
     /// numbers, so damage is not read while it is open.
     #[serde(default)]
     pub panel: bool,
+    /// Not an activity: something to read or time, not a place.
+    #[serde(default)]
+    pub readout: Option<Readout>,
+}
+
+/// What a readout marker is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Readout {
+    /// The gargoyle beside the life globe; the globe sits at a fixed offset
+    /// from it, measured in marker widths.
+    LifeGlobe,
+    /// "Pit Depth" / "Tower Floor" beside the clock; the floor number follows.
+    Floor,
+    /// "(Tier" in the tracker; the tier number follows.
+    Tier,
+    /// The start of the tracker's "Slay the <boss>" line.
+    Boss,
+    /// The skull over "You have died".
+    Death,
+}
+
+/// Pit or Tower details read from one full frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunInfo {
+    pub floor: Option<u32>,
+    pub tier: Option<u32>,
 }
 
 fn yes() -> bool {
@@ -88,7 +121,7 @@ fn default_scales() -> [f32; 2] {
 }
 
 /// Pixel rectangle `(x, y, w, h)` as floats.
-type RectF = (f32, f32, f32, f32);
+pub type RectF = (f32, f32, f32, f32);
 
 /// The spec's box in pixels for a HUD area starting at `ax` with width `aw`.
 pub fn rect_px(roi: [f32; 4], anchor: Anchor, fh: f32, ax: f32, aw: f32) -> RectF {
@@ -128,9 +161,10 @@ pub struct Marker {
 const COARSE_W: usize = 32;
 
 impl Marker {
-    /// An activity marker, not "Dungeon cleared", the HUD or a UI panel.
+    /// An activity marker, not "Dungeon cleared", the HUD, a UI panel or a
+    /// readout.
     fn is_activity(&self) -> bool {
-        !self.spec.ends_run && !self.spec.hud && !self.spec.panel
+        !self.spec.ends_run && !self.spec.hud && !self.spec.panel && self.spec.readout.is_none()
     }
 
     fn new(spec: MarkerSpec, w: usize, h: usize, gray: Vec<f32>) -> Self {
@@ -173,26 +207,72 @@ impl Marker {
         self.match_fine(frame, r, m).0
     }
 
+    /// Score with the marker expected at `r` (moved by up to `margin` px),
+    /// and where it matched best.
+    pub fn score_at(&self, frame: &Frame, r: RectF, margin: f32) -> (f32, RectF) {
+        self.match_fine(frame, r, margin)
+    }
+
+    /// Where the marker is, or `None` when it does not show.
+    pub fn locate(&self, frame: &Frame) -> Option<RectF> {
+        if self.score(frame) < self.spec.threshold {
+            return None;
+        }
+        let r = self.last.get()?;
+        let m = 0.15 * r.3.max(r.2 * 0.1);
+        Some(self.match_fine(frame, r, m).1)
+    }
+
+    /// Lower score of the marker's left and right half at `r`. A line that
+    /// shares only its first word scores well as a whole but not here.
+    pub fn weaker_half(&self, frame: &Frame, r: RectF) -> f32 {
+        let half = self.w / 2;
+        let step = r.2 / self.w as f32;
+        let score = |x0: usize, w: usize| {
+            let mut t: Vec<f32> = (0..self.h)
+                .flat_map(|y| &self.gray[y * self.w + x0..y * self.w + x0 + w])
+                .copied()
+                .collect();
+            zero_mean(&mut t);
+            // One template pixel of play each way.
+            let area = (
+                r.0 + (x0 as f32 - 1.0) * step,
+                r.1 - step,
+                (w + 2) as f32 * step,
+                r.3 + 2.0 * step,
+            );
+            sample_gray(frame, area, w + 2, self.h + 2).map_or(-1.0, |img| {
+                best_match(&img, w + 2, self.h + 2, &t, w, self.h).0
+            })
+        };
+        score(0, half).min(score(half, self.w - half))
+    }
+
     /// Full search over the region and scale range; remembers the best spot.
     pub fn score(&self, frame: &Frame) -> f32 {
         let local = self.score_local(frame);
         if local >= self.spec.threshold {
             return local;
         }
-        let (best, rect) = self.search(frame);
+        let (best, rect) = self.search(frame, self.spec.scales);
         if best >= self.spec.threshold {
             self.last.set(Some(rect));
         }
         best
     }
 
-    fn search(&self, frame: &Frame) -> (f32, RectF) {
+    /// Size it was last found at, relative to the taught size.
+    fn scale(&self, frame: &Frame) -> Option<f32> {
+        Some(self.last.get()?.2 / (self.spec.roi[2] * frame.height as f32))
+    }
+
+    fn search(&self, frame: &Frame, scales: [f32; 2]) -> (f32, RectF) {
         let (fw, fh) = (frame.width as f32, frame.height as f32);
         let g = self.spec.region;
         let reg = (g[0] * fw, g[1] * fh, g[2] * fw, g[3] * fh);
         let (tw, th) = (self.spec.roi[2] * fh, self.spec.roi[3] * fh); // taught size in px
         let (mut best, mut best_rect) = (-1f32, (0.0, 0.0, 0.0, 0.0));
-        let [smin, smax] = self.spec.scales;
+        let [smin, smax] = scales;
         let mut s = smin;
         while s <= smax * 1.001 {
             // Coarse pixels per screen pixel at this scale.
@@ -454,6 +534,46 @@ impl ActivityDetector {
         Some(hud.iter().any(|m| m.score(frame) >= m.spec.threshold))
     }
 
+    fn readouts(&self, kind: Readout) -> impl Iterator<Item = &Marker> {
+        self.markers
+            .iter()
+            .filter(move |m| m.spec.readout == Some(kind))
+    }
+
+    /// Where the life globe's marker is, if it shows.
+    pub fn life_globe(&self, frame: &Frame) -> Option<RectF> {
+        self.readouts(Readout::LifeGlobe)
+            .find_map(|m| m.locate(frame))
+    }
+
+    /// Take the life globe marker out, to track it on another thread.
+    pub fn take_life_globe(&mut self) -> Option<Marker> {
+        let i = self
+            .markers
+            .iter()
+            .position(|m| m.spec.readout == Some(Readout::LifeGlobe))?;
+        Some(self.markers.swap_remove(i))
+    }
+
+    /// The death screen shows.
+    pub fn dead(&self, frame: &Frame) -> bool {
+        self.readouts(Readout::Death)
+            .any(|m| m.score(frame) >= m.spec.threshold)
+    }
+
+    /// Floor and tier of a Pit or Tower run.
+    pub fn run_info(&self, frame: &Frame, digits: &GlyphSet) -> RunInfo {
+        let number = |kind| {
+            self.readouts(kind)
+                .filter_map(|m| m.locate(frame))
+                .find_map(|r| number_after(frame, r, digits))
+        };
+        RunInfo {
+            floor: number(Readout::Floor),
+            tier: number(Readout::Tier),
+        }
+    }
+
     /// Full search for every marker (tests, one-off screenshots).
     pub fn detect_full(&self, frame: &Frame) -> Option<(&str, f32)> {
         self.markers
@@ -463,6 +583,96 @@ impl ActivityDetector {
             .filter(|(m, s)| *s >= m.spec.threshold)
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(m, s)| (m.spec.name.as_str(), s))
+    }
+}
+
+/// Watches the tracker for "Slay the <boss>". A boss can die within a second
+/// or two, so this runs several times a second: it searches at the one size
+/// the HUD is known to have, which takes a tenth of a full search.
+pub struct BossWatch {
+    boss: Marker,
+    hud: Option<Marker>,
+    /// Last searches over all sizes (ms, frame clock).
+    boss_search: f64,
+    hud_search: f64,
+}
+
+/// Time between searches over all sizes, with and without a known size.
+const BOSS_SEARCH_MS: [f64; 2] = [5000.0, 1000.0];
+const HUD_SEARCH_MS: f64 = 1000.0;
+
+impl BossWatch {
+    /// `None` without a boss marker.
+    pub fn load_dir(dir: &Path) -> Result<Option<Self>> {
+        let (mut boss, mut hud) = (None, None);
+        for m in ActivityDetector::load_dir(dir)?.markers {
+            if m.spec.readout == Some(Readout::Boss) {
+                boss = Some(m);
+            } else if m.spec.hud {
+                hud = Some(m);
+            }
+        }
+        Ok(boss.map(|boss| Self {
+            boss,
+            hud,
+            boss_search: f64::NEG_INFINITY,
+            hud_search: f64::NEG_INFINITY,
+        }))
+    }
+
+    /// Whether the line shows, or `None` while the HUD is hidden, which says
+    /// nothing about the fight.
+    pub fn check(&mut self, frame: &Frame) -> Option<bool> {
+        if self.at_last_spot(frame) {
+            return Some(true);
+        }
+        // Without the line, only a visible HUD says that there is none.
+        let absent = self.hud_visible(frame).then_some(false);
+        let size = self
+            .boss
+            .scale(frame)
+            .or_else(|| self.hud.as_ref()?.scale(frame));
+        let every = BOSS_SEARCH_MS[size.is_none() as usize];
+        let scales = if frame.t_ms - self.boss_search >= every {
+            self.boss_search = frame.t_ms;
+            self.boss.spec.scales
+        } else if let Some(s) = size {
+            [s, s]
+        } else {
+            return absent;
+        };
+        let (score, r) = self.boss.search(frame, scales);
+        if score < self.boss.spec.threshold {
+            return absent;
+        }
+        self.boss.last.set(Some(r));
+        if self.boss.weaker_half(frame, r) >= BOSS_HALF {
+            Some(true)
+        } else {
+            absent
+        }
+    }
+
+    fn at_last_spot(&self, frame: &Frame) -> bool {
+        let Some(r) = self.boss.last.get() else {
+            return false;
+        };
+        let (score, r) = self.boss.match_fine(frame, r, 0.15 * r.3);
+        score >= self.boss.spec.threshold && self.boss.weaker_half(frame, r) >= BOSS_HALF
+    }
+
+    fn hud_visible(&mut self, frame: &Frame) -> bool {
+        let Some(hud) = &self.hud else {
+            return true;
+        };
+        if hud.score_local(frame) >= hud.spec.threshold {
+            return true;
+        }
+        if frame.t_ms - self.hud_search < HUD_SEARCH_MS {
+            return false;
+        }
+        self.hud_search = frame.t_ms;
+        hud.score(frame) >= hud.spec.threshold
     }
 }
 
@@ -482,6 +692,7 @@ pub fn teach(frame: &Frame, name: &str, roi: [f32; 4], anchor: Anchor, dir: &Pat
             ends_run: false,
             hud: false,
             panel: false,
+            readout: None,
         },
         dir,
     )

@@ -3,7 +3,7 @@
 //! are stored as decimal TEXT, with an f64 copy for sorting and charts.
 
 use anyhow::Result;
-use d4dps_core::session::{SessionRecord, SessionSummary, TimelinePoint};
+use d4dps_core::session::{Details, SessionRecord, SessionSummary, TimelinePoint};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use std::path::Path;
@@ -30,6 +30,10 @@ pub struct SessionRow {
     pub overflow_hits: i64,
     /// Biggest hit is far above the median hit (informational).
     pub outlier: bool,
+    /// Deaths and damage taken (fraction of maximum life); `None` when the
+    /// life globe was not read (sessions from older versions).
+    pub deaths: Option<i64>,
+    pub life_taken: Option<f64>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -45,6 +49,7 @@ pub struct TimelineOut {
 pub struct SessionDetail {
     pub session: SessionRow,
     pub timeline: Vec<TimelineOut>,
+    pub details: Details,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -87,7 +92,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     label TEXT NOT NULL DEFAULT '',
     timeline TEXT NOT NULL,
     overflow_hits INTEGER NOT NULL DEFAULT 0,
-    outlier INTEGER NOT NULL DEFAULT 0
+    outlier INTEGER NOT NULL DEFAULT 0,
+    deaths INTEGER,
+    life_taken REAL,
+    details TEXT
 );
 CREATE TABLE IF NOT EXISTS hits (
     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -100,7 +108,15 @@ CREATE INDEX IF NOT EXISTS hits_value ON hits(value_f DESC);
 CREATE INDEX IF NOT EXISTS hits_session ON hits(session_id);
 ";
 
-const COLS: &str = "id, started_at, duration_s, total, total_f, hits, avg_dps, peak_dps, biggest_hit, biggest_hit_f, label, overflow_hits, outlier";
+/// Columns added after the first release: `CREATE TABLE IF NOT EXISTS`
+/// leaves an existing table as it is.
+const ADDED: &[(&str, &str)] = &[
+    ("deaths", "INTEGER"),
+    ("life_taken", "REAL"),
+    ("details", "TEXT"),
+];
+
+const COLS: &str = "id, started_at, duration_s, total, total_f, hits, avg_dps, peak_dps, biggest_hit, biggest_hit_f, label, overflow_hits, outlier, deaths, life_taken";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<SessionRow> {
     Ok(SessionRow {
@@ -117,6 +133,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<SessionRow> {
         label: r.get(10)?,
         overflow_hits: r.get(11)?,
         outlier: r.get(12)?,
+        deaths: r.get(13)?,
+        life_taken: r.get(14)?,
     })
 }
 
@@ -129,11 +147,22 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)?;
+        for (name, kind) in ADDED {
+            let has: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = ?1",
+                [name],
+                |r| r.get(0),
+            )?;
+            if has == 0 {
+                conn.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {name} {kind}"))?;
+            }
+        }
         Ok(Self { conn })
     }
 
     pub fn save(&mut self, rec: &SessionRecord) -> Result<i64> {
         let s: &SessionSummary = &rec.summary;
+        let d = &rec.details;
         let timeline = serde_json::to_string(
             &rec.timeline
                 .iter()
@@ -142,8 +171,8 @@ impl Store {
         )?;
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO sessions (started_at, duration_s, total, total_f, hits, avg_dps, peak_dps, biggest_hit, biggest_hit_f, label, timeline, overflow_hits, outlier)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            "INSERT INTO sessions (started_at, duration_s, total, total_f, hits, avg_dps, peak_dps, biggest_hit, biggest_hit_f, label, timeline, overflow_hits, outlier, deaths, life_taken, details)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 s.started_at_ms,
                 s.duration_s,
@@ -157,7 +186,10 @@ impl Store {
                 s.label,
                 timeline,
                 s.overflow_hits as i64,
-                s.outlier
+                s.outlier,
+                d.vitals.then_some(d.deaths.len() as i64),
+                d.vitals.then(|| d.life_taken()),
+                serde_json::to_string(d)?
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -197,12 +229,18 @@ impl Store {
         let found = self
             .conn
             .query_row(
-                &format!("SELECT {COLS}, timeline FROM sessions WHERE id = ?1"),
+                &format!("SELECT {COLS}, timeline, details FROM sessions WHERE id = ?1"),
                 [id],
-                |r| Ok((row(r)?, r.get::<_, String>(13)?)),
+                |r| {
+                    Ok((
+                        row(r)?,
+                        r.get::<_, String>(15)?,
+                        r.get::<_, Option<String>>(16)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((session, tl)) = found else {
+        let Some((session, tl, details)) = found else {
             return Ok(None);
         };
         let raw: Vec<(u32, String, f64)> = serde_json::from_str(&tl)?;
@@ -214,7 +252,14 @@ impl Store {
                 dps,
             })
             .collect();
-        Ok(Some(SessionDetail { session, timeline }))
+        let details = details
+            .and_then(|d| serde_json::from_str(&d).ok())
+            .unwrap_or_default();
+        Ok(Some(SessionDetail {
+            session,
+            timeline,
+            details,
+        }))
     }
 
     pub fn rename(&self, id: i64, label: &str) -> Result<()> {
@@ -298,6 +343,50 @@ impl Store {
 mod tests {
     use super::*;
     use d4dps_core::session::{Hit, build_record};
+
+    /// A database from 0.9, without the newer columns.
+    #[test]
+    fn upgrades_old_database() {
+        let dir = std::env::temp_dir().join(format!("d4dps-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        let old: String = SCHEMA
+            .lines()
+            .filter(|l| !ADDED.iter().any(|(n, _)| l.trim().starts_with(n)))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace(
+                "outlier INTEGER NOT NULL DEFAULT 0,",
+                "outlier INTEGER NOT NULL DEFAULT 0",
+            );
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch(&old).unwrap();
+        c.execute_batch(
+            "INSERT INTO sessions VALUES (1, 5, 4.0, '9', 9, 1, 2, 3, '9', 9, 'Pit', '[]', 0, 0)",
+        )
+        .unwrap();
+        drop(c);
+        let mut s = Store::open(&path).unwrap();
+        let d = s.get(1).unwrap().unwrap();
+        assert_eq!((d.session.deaths, d.session.life_taken), (None, None));
+        assert_eq!(d.details, Details::default());
+
+        let hits = vec![Hit {
+            t_ms: 0.0,
+            value: 5,
+            class: 1,
+        }];
+        let mut rec = build_record(hits, 6, 4.0, 5000.0);
+        rec.details.vitals = true;
+        rec.details.deaths = vec![3.0];
+        let id = s.save(&rec).unwrap();
+        // Opening again changes nothing.
+        let s = Store::open(&path).unwrap();
+        let d = s.get(id).unwrap().unwrap();
+        assert_eq!(d.session.deaths, Some(1));
+        assert_eq!(d.details, rec.details);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn roundtrip_and_records() {

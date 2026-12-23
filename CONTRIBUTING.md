@@ -41,6 +41,17 @@ Nothing assumes a resolution, an aspect ratio or a fixed HUD position.
 - **Activity detection** (Pit, Tower, Nightmare Dungeon, Echoing Hatred, Helltide, training grounds). It searches the right half of the screen (top 60%) for a reference crop of the tracker title or zone name, at 0.6x to 1.6x the taught size. After a hit, it checks that spot first. The search runs on its own thread (about 70 ms per marker at 3440x1440), one marker per second, so it doesn't touch the 60 fps path.
 - **Coverage.** The built-in markers were taken from 3440x1440 screenshots. They were tested on those screenshots and on versions rescaled to 2560x1080 and 1920x1080, cropped to 16:9, with the HUD shrunk and shifted, and with a 16:9 HUD on an ultrawide screen: 45 of 45 correct. If your layout still misses one, use **Settings > Activities > Teach this activity** while the tracker is visible.
 
+## Damage taken, deaths and run details
+
+- **Life globe** (`vitals.rs`). The gargoyle beside the globe is a marker, and the globe sits at a fixed offset from it. Every frame reads a strip down the middle of the globe: red is life, a purple tint is the barrier. A drop counts only while the gargoyle shows at full brightness, so fades and loading screens don't count, and readings with something in front of the globe (cursor, tooltip) are dropped.
+- **Barrier.** Layers also expire on their own, as large instant drops. Only drops of up to 25% of maximum life count as absorbed damage.
+- **Death.** The HUD disappears the moment you die, often with life still on the globe, and "You have died" comes up a second or two later. Its skull is a marker, searched once a second while the globe is gone. The death is dated back to when the globe went away, and the life left then counts as taken. An empty globe for 0.4 s counts too.
+- **Floor and tier** (Pit and Tower). Once a second, `run_info` finds "Pit Depth" / "Tower Floor" and "(Tier" and reads the number after them with the damage glyph templates.
+- **Boss fights** (everywhere). The marker is only the start of the tracker line, "Slay the", so any boss name works ("Slay the Boss" in the Pit, "Slay the Echo of Mephisto"). Its two halves are also scored on their own, which rejects "Slay enemies to summon a Guardian". Bosses can die in seconds, so `BossWatch` looks five times a second on its own thread, at the size the HUD is known to have; two looks in a row start a fight. The fight counts the hits from the last look without the line until the line is gone, and its time runs from the first to the last of them (at least 1 s for DPS). It is over when the line has been gone for 3 s with the HUD visible. While the line shows, pauses of up to 60 s between hits don't end the session (immune phases). A session with a boss fight is saved however short it is. A quest that says "Slay the ..." counts too. The Tower's boss line is assumed to read the same as the Pit's.
+- **Walking** is more than 2 s between two hits. **Loading** is the HUD gone and dark for at least 0.5 s. **Dead** is from a death until the HUD is back. Everything else is fighting.
+
+`cargo run --release -p d4dps-core --example run_scan -- crates/app/markers crates/app/templates <video or .png files>` prints all of it.
+
 ## Calibration
 
 The bundled glyph templates live in `crates/app/templates` and come from three sources:

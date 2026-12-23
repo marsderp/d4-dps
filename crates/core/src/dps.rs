@@ -21,6 +21,8 @@ pub struct DpsMeter {
     window_ms: f64,
     /// A gap longer than this ends the fight; the next hit starts a new one.
     pub idle_reset_ms: f64,
+    /// While true (a boss fight), a pause in the hits does not end the fight.
+    pub hold: bool,
     window: VecDeque<(f64, i128)>,
     window_sum: i128,
     fight_start: Option<f64>,
@@ -36,6 +38,7 @@ impl DpsMeter {
         Self {
             window_ms: window_s as f64 * 1000.0,
             idle_reset_ms: 8000.0,
+            hold: false,
             window: VecDeque::new(),
             window_sum: 0,
             fight_start: None,
@@ -57,7 +60,9 @@ impl DpsMeter {
 
     pub fn push(&mut self, e: &DamageEvent) {
         if !e.correction {
-            if self.fight_start.is_none() || e.t_ms - self.last_hit > self.idle_reset_ms {
+            if self.fight_start.is_none()
+                || (!self.hold && e.t_ms - self.last_hit > self.idle_reset_ms)
+            {
                 self.reset_fight();
                 self.fight_start = Some(e.t_ms);
             }
@@ -108,7 +113,7 @@ impl DpsMeter {
         let (fight_secs, span) = match self.fight_start {
             Some(s) => {
                 // Duration runs while hits keep coming, and freezes once idle.
-                let end = if now_ms - self.last_hit > self.idle_reset_ms {
+                let end = if !self.hold && now_ms - self.last_hit > self.idle_reset_ms {
                     self.last_hit
                 } else {
                     now_ms
