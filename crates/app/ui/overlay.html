@@ -14,6 +14,10 @@
   .idle .dps b { color: #a3a7b0; }
   .act { font-size: 12px; font-weight: 600; color: #f2a33a; letter-spacing: .02em; }
   .act:empty { display: none; }
+  .box { position: relative; }
+  .box.upd { padding-right: 34px; }
+  .upd-icon { position: absolute; top: 8px; right: 8px; width: 18px; height: 18px; display: none; }
+  .box.upd .upd-icon { display: block; }
   .spark { display: block; width: 220px; height: 30px; margin: 2px 0; }
   .spark[hidden], .hint[hidden], .lbl[hidden] { display: none; }
   .lbl { font-size: 11px; color: #a3a7b0; text-transform: uppercase; letter-spacing: .06em; }
@@ -23,6 +27,7 @@
 </head>
 <body>
 <div class="box idle" id="box">
+  <svg class="upd-icon" viewBox="0 0 18 18" role="img" aria-label="Update available"><title id="upd-t">Update available</title><circle cx="9" cy="9" r="8" fill="#3ecf8e"/><path d="M9 13.5V5M5.2 8.6 9 4.8l3.8 3.8" fill="none" stroke="#0e0f12" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
   <div class="lbl" id="lbl" hidden>Last run · average</div>
   <div class="dps">DPS: <b id="v">0.00</b></div>
   <div class="act" id="act"></div>
@@ -96,6 +101,12 @@
     $("key").textContent = hotkey;
     document.documentElement.style.setProperty("--op", s.overlayOpacity);
   }
+  // An update is available: a small green arrow in the card's corner.
+  // Installing stays in the main window or the tray (the overlay ignores clicks).
+  T.event.listen("update-status", (e) => {
+    $("box").classList.toggle("upd", !!e.payload);
+    if (e.payload) $("upd-t").textContent = `Update ${e.payload} available`;
+  });
   T.event.listen("settings-changed", (e) => applySettings(e.payload));
   T.event.listen("live", (e) => render(e.payload));
   T.event.listen("overlay-settings", (e) => document.documentElement.style.setProperty("--op", e.payload));
