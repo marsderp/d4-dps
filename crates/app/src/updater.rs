@@ -96,6 +96,13 @@ async fn check(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
     if let Ok(mut p) = app.state::<Pending>().0.lock() {
         *p = found;
     }
+    // The overlay shows an "update available" icon while one is pending
+    // (from both the background and the manual checks).
+    let _ = app.emit_to(
+        "overlay",
+        "update-status",
+        info.as_ref().map(|i| i.version.clone()),
+    );
     Ok(info)
 }
 
