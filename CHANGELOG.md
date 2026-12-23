@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/marsderp/d4-dps/compare/v0.9.1...v0.10.0) (2026-12-23)
+
+
+### Features
+
+* **overlay:** show an icon while an update is available ([d3818dd](https://github.com/marsderp/d4-dps/commit/d3818dd102ac63b4f5ae7de22d924a35694dad85))
+
 ## [0.9.1](https://github.com/marsderp/d4-dps/compare/v0.9.0...v0.9.1) (2026-12-21)
 
 
