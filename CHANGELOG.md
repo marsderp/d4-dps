@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.1](https://github.com/marsderp/d4-dps/compare/v0.10.0...v0.10.1) (2026-12-28)
+
+
+### Bug fixes
+
+* **deps:** Bump rusqlite from 0.37.0 to 0.44.0 ([#17](https://github.com/marsderp/d4-dps/issues/17)) ([3b673a2](https://github.com/marsderp/d4-dps/commit/3b673a2a12f3e2471d09eda72ed4652ce41aac38))
+
 ## [0.10.0](https://github.com/marsderp/d4-dps/compare/v0.9.1...v0.10.0) (2026-12-23)
 
 
