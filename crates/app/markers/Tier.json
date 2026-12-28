@@ -1,0 +1,26 @@
+{
+  "name": "Tier",
+  "roi": [
+    0.08125,
+    0.35902777,
+    0.038194444,
+    0.01875
+  ],
+  "anchor": "right",
+  "threshold": 0.75,
+  "region": [
+    0.6,
+    0.15,
+    0.4,
+    0.65
+  ],
+  "scales": [
+    0.6,
+    1.6
+  ],
+  "whole_run": false,
+  "ends_run": false,
+  "hud": false,
+  "panel": false,
+  "readout": "tier"
+}

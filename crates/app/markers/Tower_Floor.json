@@ -1,0 +1,26 @@
+{
+  "name": "Tower Floor",
+  "roi": [
+    0.11388889,
+    0.010416667,
+    0.09236111,
+    0.015972223
+  ],
+  "anchor": "right",
+  "threshold": 0.7,
+  "region": [
+    0.5,
+    0.0,
+    0.5,
+    0.08
+  ],
+  "scales": [
+    0.6,
+    1.6
+  ],
+  "whole_run": false,
+  "ends_run": false,
+  "hud": false,
+  "panel": false,
+  "readout": "floor"
+}

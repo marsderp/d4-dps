@@ -5,9 +5,11 @@
 use crate::settings::Settings;
 use crate::store::Store;
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
+use d4dps_core::activity::{RectF, RunInfo};
 use d4dps_core::ocr::Detection;
 use d4dps_core::session::SessionRecorder;
 use d4dps_core::tracker::DamageEvent;
+use d4dps_core::vitals::{Vitals, brightness};
 use d4dps_core::{OwnedFrame, Pipeline, format_short};
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -140,6 +142,12 @@ pub struct LiveState {
     pub last_saved_id: Option<i64>,
     /// Activity seen on screen right now, if a marker matches.
     pub activity: Option<String>,
+    /// Floor of the current Pit or Tower run.
+    pub floor: Option<u32>,
+    /// Damage taken this fight as a fraction of maximum life, or `None`
+    /// when the life globe cannot be read.
+    pub life_taken: Option<f64>,
+    pub deaths: usize,
     pub notice: Option<String>,
 }
 
@@ -283,7 +291,9 @@ fn open_source(settings: &Settings, roi: [f32; 4]) -> anyhow::Result<Box<dyn Sou
     #[cfg(windows)]
     {
         let idx = wanted_output(settings);
-        let cap = d4dps_core::capture_win::DesktopDuplication::new(idx, Some(roi))?;
+        // Down to the bottom edge, so the life globe is in every frame too.
+        let area = [roi[0], roi[1], roi[2], 1.0 - roi[1]];
+        let cap = d4dps_core::capture_win::DesktopDuplication::new(idx, Some(area))?;
         CAPTURE_OUTPUT.store(idx as i32, Ordering::Relaxed);
         Ok(Box::new(Live { cap }))
     }
@@ -382,7 +392,19 @@ fn run(
         let mut frame_ms_avg = 0.0f64;
         let mut now_ms = 0.0f64;
         let (mut w, mut h) = (0, 0);
-        let act = ActivityWorker::spawn(config_dir.join("activities"));
+        let markers = config_dir.join("activities");
+        let act = ActivityWorker::spawn(markers.clone(), cfg.templates_dir.clone());
+        let bosses = BossWorker::spawn(&markers);
+        let mut boss_looks = Vec::new();
+        let mut act_due = false;
+        let mut look_due = false;
+        let mut vitals = d4dps_core::activity::ActivityDetector::load_dir(&markers)
+            .ok()
+            .and_then(|mut d| d.take_life_globe())
+            .map(Vitals::new);
+        let mut vital_events = Vec::new();
+        // The Pit or Tower run being logged (floors, tier, walking).
+        let mut logged: Option<String> = None;
         let mut activity: Option<String> = None;
         // Last whole-run activity seen and when: menus, the map and loading
         // screens hide the tracker for a while without ending the run.
@@ -401,6 +423,7 @@ fn run(
         let mut panel_open = false;
         let mut activity_votes: std::collections::HashMap<String, u32> = Default::default();
         let mut last_full_req = Instant::now();
+        let mut last_look = Instant::now();
         let mut teach: Option<String> = None;
         let mut notice: Option<String> = recovered.then(|| {
             "Recovered a fight that was not saved when the app or Windows last closed.".to_string()
@@ -445,6 +468,7 @@ fn run(
                     Ok(Cmd::TeachActivity(name)) => {
                         teach = Some(name);
                         source.request_full();
+                        act_due = true;
                     }
                     Ok(Cmd::Reset) => {
                         let _ = recorder.finish(); // discard
@@ -495,9 +519,15 @@ fn run(
                     });
                 }
             }
+            if last_look.elapsed() >= BOSS_LOOK {
+                last_look = Instant::now();
+                source.request_full();
+                look_due = true;
+            }
             if last_full_req.elapsed() >= Duration::from_secs(1) {
                 last_full_req = Instant::now();
                 source.request_full();
+                act_due = true;
                 // Auto monitor: Diablo IV moved to another screen.
                 #[cfg(windows)]
                 {
@@ -511,6 +541,8 @@ fn run(
                 }
             }
             let mut events = Vec::new();
+            let mut loading = false;
+            let mut run_info: Option<(f64, RunInfo)> = None;
             let mut full_frame_seen = false;
             let mut new_overflows = 0u64;
             let mut hold_next: Option<bool> = None;
@@ -526,19 +558,34 @@ fn run(
                 w = frame.width;
                 h = frame.height;
                 now_ms = frame.t_ms;
+                if let Some(v) = &mut vitals {
+                    if game_front && !panel_open {
+                        let view = frame.view();
+                        v.update(&view, &mut vital_events);
+                        // The whole HUD is gone and its place is dark.
+                        loading = v.dark(&view);
+                    } else {
+                        v.pause(&mut vital_events);
+                    }
+                }
                 if !game_front {
                     return;
                 }
                 full_frame_seen = full;
                 // Activity detection runs on its own thread (a wide search
                 // takes tens of ms); hand it a copy of the full frame.
-                if full && act.idle() {
+                if full && look_due {
+                    look_due = false;
+                    bosses.look(frame);
+                }
+                if full && act_due && act.idle() {
                     let job = ActJob {
                         frame: frame.clone(),
                         teach: teach.clone(),
                         roi: activity_roi,
                     };
                     if act.tx.try_send(job).is_ok() {
+                        act_due = false;
                         teach = None;
                     }
                 }
@@ -581,6 +628,17 @@ fn run(
                         }
                         panel_open = true;
                     }
+                    ActResult::Globe(r, bright) => {
+                        if let Some(v) = &mut vitals {
+                            v.found(r, bright);
+                        }
+                    }
+                    ActResult::Died(t) => {
+                        if let Some(v) = &mut vitals {
+                            v.died(t, &mut vital_events);
+                        }
+                    }
+                    ActResult::Run(t, info) => run_info = Some((t, info)),
                     ActResult::Taught(t) => taught = Some(t),
                 }
             }
@@ -630,6 +688,29 @@ fn run(
                 }
                 recorder.hold = run.is_some();
             }
+            // Floors, tier and walking are logged for Pit and Tower runs only.
+            let to_log = run
+                .as_ref()
+                .map(|r| r.name.clone())
+                .filter(|n| n == "Pit" || n == "Tower");
+            if to_log != logged {
+                match to_log {
+                    Some(_) => recorder.start_run(now_ms),
+                    None => recorder.end_run(now_ms),
+                }
+                logged = to_log;
+            }
+            if let Some((t, info)) = run_info {
+                recorder.run_info(t, &info);
+            }
+            boss_looks.extend(bosses.rx.try_iter());
+            for (t, shows) in boss_looks.drain(..) {
+                // A panel covers the tracker.
+                if shows || !panel_open {
+                    recorder.boss(t, shows);
+                }
+            }
+            pipe.meter.hold = recorder.boss_holds(now_ms);
             if let Some(t) = taught.take() {
                 notice = Some(match t {
                     Ok(n) => format!("Saved the HUD marker for {n}"),
@@ -668,6 +749,12 @@ fn run(
                     recent.truncate(10);
                     let finished = recorder.push(&events, now_ms, wall_ms());
                     recorder.note_overflow(new_overflows);
+                    recorder.loading(now_ms, loading);
+                    let globe = vitals.as_ref().is_some_and(|v| v.visible());
+                    if globe || !vital_events.is_empty() {
+                        recorder.vitals(now_ms, globe, &vital_events);
+                        vital_events.clear();
+                    }
                     if new_overflows > 0 {
                         notice = Some("The game showed an overflowed number (like -9,223,372,036,854,775,808). It was not counted.".into());
                     }
@@ -728,6 +815,7 @@ fn run(
                         spark.pop_front();
                     }
                 }
+                let taken = recorder.vitals_so_far();
                 let state = LiveState {
                     capturing: true,
                     status: if in_fight {
@@ -768,6 +856,9 @@ fn run(
                         .as_ref()
                         .map(|r| r.name.clone())
                         .or_else(|| activity.clone()),
+                    floor: recorder.floor(),
+                    life_taken: taken.map(|t| t.0),
+                    deaths: taken.map_or(0, |t| t.1),
                     notice: notice.take(),
                 };
                 if let Ok(mut l) = live.lock() {
@@ -849,7 +940,55 @@ enum ActResult {
     /// pipeline clock). Activity is not judged then: the panel covers the
     /// tracker and moves the HUD.
     Panel(f64),
+    /// Where the life globe's marker is, and its brightness.
+    Globe(RectF, f32),
+    /// The death screen shows in the frame taken at this time (ms).
+    Died(f64),
+    /// Pit or Tower details in the frame taken at this time (ms).
+    Run(f64, RunInfo),
     Taught(Result<String, String>),
+}
+
+/// Time between looks for the boss line. Bosses can die in seconds.
+const BOSS_LOOK: Duration = Duration::from_millis(200);
+
+/// Background thread for the tracker's "Slay the <boss>" line. Separate from
+/// `ActivityWorker`, whose searches can take most of a second.
+struct BossWorker {
+    tx: Option<Sender<OwnedFrame>>,
+    /// Frame time (ms) and whether the line showed in it.
+    rx: Receiver<(f64, bool)>,
+}
+
+impl BossWorker {
+    fn spawn(dir: &Path) -> Self {
+        // No queue: a frame that comes while it is busy is skipped.
+        let (tx, frames) = crossbeam_channel::bounded::<OwnedFrame>(0);
+        let (out, rx) = crossbeam_channel::unbounded();
+        let watch = d4dps_core::activity::BossWatch::load_dir(dir)
+            .ok()
+            .flatten();
+        let tx = watch.map(|mut watch| {
+            std::thread::Builder::new()
+                .name("boss".into())
+                .spawn(move || {
+                    for f in frames {
+                        if let Some(shows) = watch.check(&f.view()) {
+                            let _ = out.send((f.t_ms, shows));
+                        }
+                    }
+                })
+                .expect("spawn boss thread");
+            tx
+        });
+        Self { tx, rx }
+    }
+
+    fn look(&self, frame: &OwnedFrame) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(frame.clone());
+        }
+    }
 }
 
 /// Background thread for HUD marker search and "Teach this activity".
@@ -860,7 +999,7 @@ struct ActivityWorker {
 }
 
 impl ActivityWorker {
-    fn spawn(dir: PathBuf) -> Self {
+    fn spawn(dir: PathBuf, templates: Option<String>) -> Self {
         let (tx, jobs) = crossbeam_channel::bounded::<ActJob>(1);
         let (out, rx) = crossbeam_channel::unbounded();
         let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -870,6 +1009,8 @@ impl ActivityWorker {
             .spawn(move || {
                 use d4dps_core::activity::{ActivityDetector, Anchor, teach};
                 let mut det = ActivityDetector::load_dir(&dir).unwrap_or_default();
+                let digits = templates
+                    .and_then(|t| d4dps_core::glyph::GlyphSet::load_dir(Path::new(&t)).ok());
                 for job in jobs {
                     b.store(true, std::sync::atomic::Ordering::Relaxed);
                     let view = job.frame.view();
@@ -887,6 +1028,12 @@ impl ActivityWorker {
                         b.store(false, std::sync::atomic::Ordering::Relaxed);
                         continue;
                     }
+                    // The death screen hides the HUD, globe included.
+                    if let Some(r) = det.life_globe(&view) {
+                        let _ = out.send(ActResult::Globe(r, brightness(&view, r)));
+                    } else if det.dead(&view) {
+                        let _ = out.send(ActResult::Died(view.t_ms));
+                    }
                     let found = det
                         .detect_marker(&view)
                         .map(|(m, _)| (m.spec.name.clone(), m.spec.whole_run));
@@ -897,6 +1044,14 @@ impl ActivityWorker {
                     } else {
                         Some(true)
                     };
+                    if let Some(d) = &digits
+                        && !cleared
+                        && found
+                            .as_ref()
+                            .is_some_and(|f| f.0 == "Pit" || f.0 == "Tower")
+                    {
+                        let _ = out.send(ActResult::Run(view.t_ms, det.run_info(&view, d)));
+                    }
                     let _ = out.send(ActResult::Detected(found, cleared, hud));
                     b.store(false, std::sync::atomic::Ordering::Relaxed);
                 }

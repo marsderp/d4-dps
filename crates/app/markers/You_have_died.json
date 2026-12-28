@@ -1,0 +1,26 @@
+{
+  "name": "You have died",
+  "roi": [
+    -0.06111111,
+    0.04027778,
+    0.12222222,
+    0.10555556
+  ],
+  "anchor": "center",
+  "threshold": 0.6,
+  "region": [
+    0.3,
+    0.0,
+    0.4,
+    0.35
+  ],
+  "scales": [
+    0.6,
+    1.6
+  ],
+  "whole_run": false,
+  "ends_run": false,
+  "hud": false,
+  "panel": false,
+  "readout": "death"
+}

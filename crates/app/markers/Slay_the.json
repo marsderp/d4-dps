@@ -1,0 +1,26 @@
+{
+  "name": "Slay the",
+  "roi": [
+    0.08263889,
+    0.3826389,
+    0.06388889,
+    0.01875
+  ],
+  "anchor": "right",
+  "threshold": 0.7,
+  "region": [
+    0.6,
+    0.15,
+    0.4,
+    0.65
+  ],
+  "scales": [
+    0.6,
+    1.6
+  ],
+  "whole_run": false,
+  "ends_run": false,
+  "hud": false,
+  "panel": false,
+  "readout": "boss"
+}

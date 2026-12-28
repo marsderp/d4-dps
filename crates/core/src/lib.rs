@@ -11,11 +11,13 @@ pub mod mask;
 pub mod ocr;
 pub mod parse;
 pub mod pipeline;
+pub mod readout;
 pub mod session;
 pub mod snapshot;
 pub mod source;
 pub mod synth;
 pub mod tracker;
+pub mod vitals;
 
 #[cfg(windows)]
 pub mod capture_win;

@@ -44,6 +44,8 @@ pub fn setup(app: &AppHandle, s: &Settings) {
     let Some(w) = app.get_webview_window("overlay") else {
         return;
     };
+    // Aborts on Linux while the window is hidden; only a development build runs there.
+    #[cfg(windows)]
     let _ = w.set_ignore_cursor_events(true);
     let _ = w.set_skip_taskbar(true);
     #[cfg(windows)]

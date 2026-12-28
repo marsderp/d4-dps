@@ -1,0 +1,26 @@
+{
+  "name": "Life globe",
+  "roi": [
+    -0.23888889,
+    0.8854167,
+    0.059722222,
+    0.06458333
+  ],
+  "anchor": "center",
+  "threshold": 0.55,
+  "region": [
+    0.05,
+    0.65,
+    0.5,
+    0.35
+  ],
+  "scales": [
+    0.6,
+    1.6
+  ],
+  "whole_run": false,
+  "ends_run": false,
+  "hud": false,
+  "panel": false,
+  "readout": "life_globe"
+}

@@ -52,15 +52,19 @@ function ticks(max, n = 3) {
 }
 
 // Line chart. series: [{points:[[x,y]], color}], fmtY for labels.
-function chart(node, W, H, series, { fmtY = fmt, fmtX = clock, xMax, yMax, refLine } = {}) {
+// lines: [{x, label, color, row, dash}] vertical markers, labeled at the top.
+// bands: [{fromS, toS}] shaded stretches. strip: phase spans drawn on the baseline.
+// bars: series are drawn as thin bars instead of lines.
+function chart(node, W, H, series, { fmtY = fmt, fmtX = clock, xMax, yMax, refLine, lines = [], bands = [], strip = [], bars = false, hover } = {}) {
   node.replaceChildren();
-  const L = 48, R = 10, Tp = 10, B = 26;
+  const L = 54, R = 10, Tp = 10, B = 26;
   const xm = xMax ?? Math.max(1, ...series.flatMap((s) => s.points.map((p) => p[0])));
   const ymRaw = yMax ?? Math.max(0, ...series.flatMap((s) => s.points.map((p) => p[1])));
   const yt = ticks(ymRaw || 1);
   const ym = yt[yt.length - 1] || 1;
   const X = (x) => L + (x / xm) * (W - L - R);
   const Y = (y) => H - B - (y / ym) * (H - B - Tp);
+  for (const b of bands) node.append(svg("rect", { x: X(b.fromS), y: Tp, width: Math.max(3, X(Math.min(b.toS, xm)) - X(b.fromS)), height: H - B - Tp, fill: "#E5484D", opacity: 0.1 }));
   for (const v of yt) {
     // No data yet: only the zero line, not made-up "1, 1" labels.
     if (!(ymRaw > 0) && v > 0) continue;
@@ -78,10 +82,79 @@ function chart(node, W, H, series, { fmtY = fmt, fmtX = clock, xMax, yMax, refLi
   if (refLine != null) node.append(svg("line", { x1: L, x2: W - R, y1: Y(refLine), y2: Y(refLine), stroke: "#A3A7B0", "stroke-dasharray": "4 4" }));
   for (const s of series) {
     if (!s.points.length) continue;
+    if (bars) {
+      for (const p of s.points) node.append(svg("line", { x1: X(p[0]), x2: X(p[0]), y1: Y(0), y2: Y(Math.min(p[1], ym)), stroke: s.color, "stroke-width": 3 }));
+      continue;
+    }
     const d = s.points.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(Math.min(p[1], ym)).toFixed(1)}`).join(" ");
     node.append(svg("path", { d, fill: "none", stroke: s.color, "stroke-width": 2, "vector-effect": "non-scaling-stroke" }));
   }
+  for (const p of strip) node.append(svg("rect", { x: X(p.fromS), y: H - B, width: Math.max(1, X(Math.min(p.toS, xm)) - X(p.fromS) - 1), height: 5, fill: PHASES[p.phase].color }));
+  // Lines first, so none crosses a label. Labels go right of their line, or
+  // left of it near the edge.
+  for (const l of lines) {
+    const x = X(Math.min(l.x, xm));
+    if (l.x > 0) node.append(svg("line", { x1: x, x2: x, y1: Tp, y2: H - B, stroke: l.color, "stroke-width": 1.5, ...(l.dash ? { "stroke-dasharray": "3 4" } : {}) }));
+  }
+  for (const l of lines) {
+    const x = X(Math.min(l.x, xm)), y = Tp + 11 + 14 * (l.row || 0);
+    const w = l.label.length * 6.5 + 8;
+    const left = x + w > W - R;
+    const t = svg("text", { x: left ? x - 4 : x + 4, y, fill: "#ECEAE6", "font-size": 11, "text-anchor": left ? "end" : "start", stroke: "#17191E", "stroke-width": 3, "paint-order": "stroke" });
+    t.textContent = l.label;
+    node.append(t);
+  }
+  node.onpointermove = node.onpointerleave = null;
+  if (hover) crosshair(node, W, { L, R, Tp, B, H, xm, X }, hover);
 }
+// Vertical hairline and a tooltip; hover(seconds) returns [[value, label]].
+function crosshair(node, W, { L, R, Tp, B, H, xm, X }, hover) {
+  const line = svg("line", { y1: Tp, y2: H - B, stroke: "#A3A7B0", visibility: "hidden" });
+  node.append(line);
+  const tip = $("tip");
+  node.onpointermove = (e) => {
+    const box = node.getBoundingClientRect();
+    const u = ((e.clientX - box.left) / box.width) * W;
+    const s = Math.round(((u - L) / (W - L - R)) * xm);
+    if (s < 0 || s > xm) return node.onpointerleave();
+    line.setAttribute("x1", X(s));
+    line.setAttribute("x2", X(s));
+    line.setAttribute("visibility", "visible");
+    tip.replaceChildren(...hover(s).map(([v, k]) => el("div", {}, el("b", { class: "num" }, v), el("span", { class: "muted" }, " " + k))));
+    tip.hidden = false;
+    const tx = e.clientX + 14;
+    tip.style.left = (tx + tip.offsetWidth > innerWidth - 8 ? e.clientX - 14 - tip.offsetWidth : tx) + "px";
+    tip.style.top = Math.max(8, e.clientY - tip.offsetHeight - 10) + "px";
+  };
+  node.onpointerleave = () => { line.setAttribute("visibility", "hidden"); tip.hidden = true; };
+}
+
+// ---------- what happened during a session ----------
+const PHASES = {
+  fight: { name: "Fighting", color: "#B9782A" },
+  walk: { name: "Walking", color: "#7F8693" },
+  load: { name: "Loading", color: "#3A3F49" },
+  dead: { name: "Dead", color: "#8E3238" },
+};
+const DEATH = "#E5484D", EVENT = "#7F8693";
+// Damage taken is measured in life bars: 1 = all of your maximum life.
+const pct = (x) => (x > 0 && x < 0.01 ? "<1%" : `${Math.round(x * 100)}%`);
+const phaseTime = (d, phase) => d.spans.filter((s) => s.phase === phase).reduce((n, s) => n + s.toS - s.fromS, 0);
+const floorAt = (d, t) => d.floors.findLast((f) => f.fromS <= t);
+// Vertical markers for a session. With `tag` ("A"/"B"), for the compare chart.
+function eventLines(d, tag, color, row = 0) {
+  const name = (t) => (tag ? `${tag} ${t}` : t);
+  return [
+    ...d.floors.filter((f) => !tag || f.fromS > 0).map((f) => ({ x: f.fromS, label: name(`Floor ${f.floor}`), color: color || EVENT, dash: true, row })),
+    ...d.bosses.map((b) => ({ x: b.fromS, label: name("Boss"), color: color || DEATH, dash: true, row: row + 1 })),
+    ...d.deaths.map((x) => ({ x, label: name("✕ Death"), color: color || DEATH, row: row + 2 })),
+  ];
+}
+const sessionMarks = (d) => ({
+  lines: eventLines(d),
+  bands: d.bosses,
+  strip: d.spans,
+});
 
 // ---------- navigation ----------
 let view = "live";
@@ -131,8 +204,13 @@ function renderLast(l) {
   if (lastDrawn !== s.id) {
     lastDrawn = s.id;
     $("chart-k").textContent = "DPS over the run";
-    chart($("spark"), 570, 190, [{ points: last.timeline.map((p) => [p.tS, p.dps]), color: "#F2A33A" }]);
+    chart($("spark"), 570, 190, [{ points: last.timeline.map((p) => [p.tS, p.dps]), color: "#F2A33A" }], sessionMarks(last.details));
   }
+  vitalsNote(s.lifeTaken, s.deaths);
+}
+function vitalsNote(taken, deaths) {
+  $("vitals").hidden = taken == null;
+  if (taken != null) $("vitals").textContent = `Took ${pct(taken)} of life · ${deaths} death${deaths === 1 ? "" : "s"}`;
 }
 $("open-last").addEventListener("click", () => { if (last) openSession(last.session.id); });
 function openSession(id) { selected = id; cmpB = null; show("sessions"); }
@@ -150,6 +228,7 @@ function renderNow(l) {
   $("peak-s").textContent = "this fight";
   $("chart-k").textContent = "Rolling DPS";
   lastDrawn = null;
+  vitalsNote(l.lifeTaken, l.deaths);
   $("dps").textContent = fmt(l.rollingDps);
   $("avg").textContent = fmt(l.fightAvgDps);
   $("total").textContent = l.fightTotal ? big(l.fightTotal) : fmt(l.fightTotalF);
@@ -168,7 +247,7 @@ function renderCommon(l) {
   $("cap-text").textContent = l.capturing ? "Capturing" : (l.status || "Not capturing");
   const a = $("activity");
   a.hidden = !l.activity;
-  a.textContent = l.activity || "";
+  a.textContent = l.activity ? l.activity + (l.floor ? ` · Floor ${l.floor}` : "") : "";
   a.className = "chip act";
   $("diag").textContent = `${l.source} · ${l.width}×${l.height} · ${l.frameMs.toFixed(1)} ms per frame${l.status && l.capturing ? " · " + l.status : ""}`;
   const r = $("recent");
@@ -252,7 +331,7 @@ async function loadSessions() {
         },
         box,
         el("span", { class: "t" }, r.label || "Other"), el("span", { class: "num", style: "font-weight:600" }, fmt(r.avgDps) + " DPS"),
-        el("span", { class: "d" }, `${when(r.startedAtMs)} · ${clock(r.durationS)}${flags(r) ? " · " + flags(r) : ""}`), bigEl(r.total, { class: "d num" }),
+        el("span", { class: "d" }, `${when(r.startedAtMs)} · ${clock(r.durationS)}${r.deaths > 0 ? ` · ${r.deaths} death${r.deaths > 1 ? "s" : ""}` : ""}${flags(r) ? " · " + flags(r) : ""}`), bigEl(r.total, { class: "d num" }),
         el("span", { class: "acts" }, cmp));
     }));
   try {
@@ -281,17 +360,68 @@ async function loadDetail(id) {
     await invoke("delete_session", { id }); selected = null; refreshLast(); loadSessions();
   });
   const chartSvg = svg("svg", { width: "100%", height: 240, viewBox: "0 0 640 240", preserveAspectRatio: "none", role: "img", "aria-label": "Session chart" });
-  chart(chartSvg, 640, 240, [{ points: d.timeline.map((p) => [p.tS, p[detailMetric]]), color: "#F2A33A" }]);
+  const x = d.details;
+  const at = new Map(d.timeline.map((p) => [p.tS, p]));
+  chart(chartSvg, 640, 240, [{ points: d.timeline.map((p) => [p.tS, p[detailMetric]]), color: "#F2A33A" }], {
+    ...sessionMarks(x),
+    hover: (t) => {
+      const p = at.get(t), sp = x.spans.find((q) => t >= q.fromS && t < q.toS), f = floorAt(x, t);
+      return [[clock(t), [f && `Floor ${f.floor}`, sp && PHASES[sp.phase].name, x.bosses.some((b) => t >= Math.floor(b.fromS) && t <= Math.ceil(b.toS)) && "Boss"].filter(Boolean).join(" · ")],
+        ...(p ? [[fmt(p.dps), "DPS"], [fmt(p.cumulative), "total damage"]] : [])];
+    },
+  });
   box.replaceChildren(
     el("div", { class: "titlerow" }, name, del),
-    el("div", { class: "muted", style: "font-size:12px;margin-top:-10px;padding-left:6px" }, `${when(s.startedAtMs)} · ${clock(s.durationS)}`),
+    el("div", { class: "muted", style: "font-size:12px;margin-top:-10px;padding-left:6px" }, `${when(s.startedAtMs)} · ${clock(s.durationS)}${x.tier ? ` · Tier ${x.tier}` : ""}`),
     ...[notes(s)].filter(Boolean),
     el("div", { class: "grid4" },
       stat("Total damage", bigEl(s.total), `${s.hits} hits`),
       stat("Average DPS", fmt(s.avgDps), clock(s.durationS)),
       stat("Peak DPS", fmt(s.peakDps), "rolling window"),
       stat("Biggest hit", bigEl(s.biggestHit), "")),
-    el("div", { class: "panel" }, el("div", { class: "panelhead" }, el("h2", { style: "margin:0" }, "Timeline"), metricSeg(detailMetric, (k) => (detailMetric = k))), chartSvg));
+    el("div", { class: "panel" }, el("div", { class: "panelhead" }, el("h2", { style: "margin:0" }, "Timeline"), metricSeg(detailMetric, (k) => (detailMetric = k))), chartSvg, phaseLegend(x)),
+    ...runPanels(d));
+}
+const phaseLegend = (x) => x.spans.length
+  ? el("div", { class: "phases" }, ...Object.entries(PHASES).filter(([k]) => k !== "dead" || phaseTime(x, k) > 0).map(([k, p]) => el("span", {}, el("i", { style: `background:${p.color}` }), `${p.name} `, el("b", { class: "num" }, clock(phaseTime(x, k))))))
+  : null;
+// Deaths, damage taken and boss fights, and the floors for Pit and Tower.
+function runPanels(d) {
+  const s = d.session, x = d.details, out = [];
+  const barrier = x.taken.reduce((n, t) => n + t.barrier, 0);
+  const worst = x.taken.reduce((m, t) => (t.life > (m ? m.life : 0) ? t : m), null);
+  const walk = phaseTime(x, "walk");
+  if (x.vitals || x.spans.length) {
+    out.push(el("div", { class: "grid4" },
+      ...(x.vitals ? [
+        stat("Deaths", x.deaths.length, x.deaths.length ? "at " + x.deaths.slice(0, 3).map(clock).join(", ") + (x.deaths.length > 3 ? "…" : "") : "none"),
+        stat("Damage taken", pct(s.lifeTaken), `of max life${barrier > 0 ? `, + ${pct(barrier)} on barrier` : ""}`),
+        stat("Worst burst taken", worst ? pct(worst.life) : "–", worst ? `of max life, at ${clock(worst.tS)}` : "no life lost")] : []),
+      ...(x.spans.length ? [stat("Walking", clock(walk), `${pct(walk / s.durationS)} of the run`)] : [])));
+  }
+  if (x.floors.length || x.bosses.length) {
+    const line = (name, from, to, dmg, w) => el("tr", {}, el("td", {}, name), el("td", { class: "num" }, to - from < 0.05 ? "One hit" : to - from < 10 ? `${(to - from).toFixed(1)} s` : clock(to - from)), el("td", { class: "num" }, fmt(dmg)), el("td", { class: "num" }, fmt(dmg / Math.max(1, to - from))), x.spans.length ? el("td", { class: "num" }, clock(w)) : null);
+    const walked = (from, to) => x.spans.filter((p) => p.phase === "walk").reduce((n, p) => n + Math.max(0, Math.min(p.toS, to) - Math.max(p.fromS, from)), 0);
+    out.push(el("div", { class: "panel" }, el("h2", {}, x.floors.length ? "Floors" : "Boss fights"), el("table", {},
+      el("tr", {}, ...["", "Time", "Damage", "Average DPS", ...(x.spans.length ? ["Walking"] : [])].map((h) => el("th", {}, h))),
+      ...x.floors.map((f) => line(`Floor ${f.floor}`, f.fromS, f.toS, f.damage, f.walkS)),
+      ...x.bosses.map((b, i) => line(x.bosses.length > 1 ? `Boss fight ${i + 1}` : "Boss fight", b.fromS, b.toS, b.damage, walked(b.fromS, b.toS))))));
+  }
+  if (x.vitals && (x.taken.length || x.deaths.length)) {
+    const c = svg("svg", { width: "100%", height: 130, viewBox: "0 0 640 130", preserveAspectRatio: "none", role: "img", "aria-label": "Life lost over time" });
+    chart(c, 640, 130, [{ points: x.taken.filter((t) => t.life > 0).map((t) => [t.tS, t.life]), color: DEATH }],
+      { bars: true, fmtY: pct, xMax: Math.max(1, s.durationS), lines: x.deaths.map((t) => ({ x: t, label: "✕ Death", color: DEATH })) });
+    const rows = [...x.taken.map((t) => [t.tS, t]), ...x.deaths.map((t) => [t, null])].sort((a, b) => a[0] - b[0]);
+    out.push(el("div", { class: "panel" }, el("h2", {}, "Damage taken"),
+      el("div", { class: "muted", style: "font-size:12px;margin-bottom:8px" }, "Read from the life globe as a share of your maximum life, since the game shows no numbers for it."),
+      x.taken.some((t) => t.life > 0) ? c : null,
+      el("div", { class: "log" }, el("table", {},
+        el("tr", {}, ...["Time", "Life lost", "Barrier lost", "Life left"].map((h) => el("th", {}, h))),
+        ...rows.map(([t, r]) => r
+          ? el("tr", {}, el("td", { class: "num" }, clock(t)), el("td", { class: "num" }, r.life > 0 ? pct(r.life) : "–"), el("td", { class: "num" }, r.barrier > 0 ? pct(r.barrier) : "–"), el("td", { class: "num" }, pct(r.left)))
+          : el("tr", { class: "death" }, el("td", { class: "num" }, clock(t)), el("td", { colspan: 3 }, "✕ Death")))))));
+  }
+  return out;
 }
 // Informational flags; nothing is removed from totals.
 const flags = (s) => [s.outlier && "outlier hit", s.overflowHits > 0 && "overflow seen"].filter(Boolean).join(" · ");
@@ -315,7 +445,8 @@ async function loadCompare(idA, idB) {
   let title;
   if (cmpMode === "abs") {
     title = `${what} · aligned at first hit`;
-    chart(chartSvg, 640, 260, [{ points: pa, color: "#F2A33A" }, { points: pb, color: "#5AA9E6" }]);
+    chart(chartSvg, 640, 260, [{ points: pa, color: "#F2A33A" }, { points: pb, color: "#5AA9E6" }],
+      { lines: [...eventLines(a.details, "A", "#F2A33A"), ...eventLines(b.details, "B", "#5AA9E6", 3)] });
   } else {
     // B / A at each second both sessions cover.
     const ma = new Map(pa);
@@ -327,10 +458,11 @@ async function loadCompare(idA, idB) {
   const modeSeg = el("div", { class: "seg", role: "group", "aria-label": "Scale" },
     ...[["abs", "Absolute"], ["rel", "B as % of A"]].map(([k, t]) =>
       el("button", { "aria-pressed": String(cmpMode === k), onclick: () => { cmpMode = k; loadSessions(); } }, t)));
-  const row = (k, va, vb, f) => {
+  // `less`: a lower number is the better one.
+  const row = (k, va, vb, f, less) => {
     const d = va > 0 ? ((vb - va) / va) * 100 : 0;
     return el("tr", {}, el("td", {}, k), el("td", { class: "num" }, f(va)), el("td", { class: "num" }, f(vb)),
-      el("td", { class: "num " + (d > 0.05 ? "up" : d < -0.05 ? "down" : "") }, va > 0 ? `${d > 0 ? "+" : ""}${d.toFixed(1)}%` : "–"));
+      el("td", { class: "num " + (Math.abs(d) <= 0.05 ? "" : d > 0 === !less ? "up" : "down") }, va > 0 ? `${d > 0 ? "+" : ""}${d.toFixed(1)}%` : "–"));
   };
   const who = (s, color, tag) => el("div", { class: "who" }, el("span", { class: "sw", style: `background:${color}` }), el("b", {}, tag + " "),
     `${s.label || "Other"} · ${when(s.startedAtMs)} · ${clock(s.durationS)}`);
@@ -350,6 +482,10 @@ async function loadCompare(idA, idB) {
       row("Biggest hit", A.biggestHitF, B.biggestHitF, fmt),
       row("Hits", A.hits, B.hits, (x) => String(x)),
       row("Duration", A.durationS, B.durationS, clock),
+      ...(a.details.spans.length && b.details.spans.length ? [row("Walking", phaseTime(a.details, "walk"), phaseTime(b.details, "walk"), clock, true)] : []),
+      ...(A.deaths != null && B.deaths != null ? [
+        row("Deaths", A.deaths, B.deaths, String, true),
+        row("Damage taken (of max life)", A.lifeTaken, B.lifeTaken, pct, true)] : []),
       ...(flags(A) || flags(B) ? [el("tr", {}, el("td", {}, "Notes"), el("td", { class: "muted" }, flags(A) || "–"), el("td", { class: "muted" }, flags(B) || "–"), el("td", {}, ""))] : []))));
 }
 
@@ -382,9 +518,9 @@ const SETTINGS = [
     ["countWhite", "Count white numbers", "White numbers can be your biggest hits. Turn off if numbers that aren't yours get counted.", "bool"],
   ]],
   ["Sessions", [
-    ["sessionIdleS", "End fight after", "Seconds without hits before a fight ends. Pit, Tower, Nightmare Dungeon, Echoing Hatred and Helltide stay one session until cleared or left.", "sec", { min: 2, max: 120 }],
+    ["sessionIdleS", "End fight after", "Seconds without hits before a fight ends. Pit, Tower, Nightmare Dungeon, Echoing Hatred and Helltide stay one session until cleared or left. A boss fight can pause for up to a minute.", "sec", { min: 2, max: 120 }],
     ["rollingWindowS", "Rolling DPS window", "Seconds of damage averaged for the live DPS number.", "sec", { min: 1, max: 30 }],
-    ["minSessionS", "Shortest saved fight", "Fights shorter than this are not saved.", "sec", { min: 0, max: 60 }],
+    ["minSessionS", "Shortest saved fight", "Fights shorter than this are not saved, except boss fights.", "sec", { min: 0, max: 60 }],
   ]],
   ["Overlay", [
     ["overlayEnabled", "Show in-game overlay", "Shown only while Diablo IV is focused. Needs borderless windowed mode.", "bool"],

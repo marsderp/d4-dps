@@ -10,6 +10,9 @@ D4 DPS is a fan project. It is not affiliated with or endorsed by Blizzard Enter
 
 - In-game overlay with live DPS, shown only while Diablo IV is focused. After a fight it shows that run's average and a DPS sparkline.
 - Every fight is saved. A whole Pit, Tower, Nightmare Dungeon, Echoing Hatred or Helltide run is one session.
+- Deaths and damage taken in every session, with a log over time. Damage taken is a share of your maximum life, read from the life globe.
+- Boss fights, anywhere the tracker says "Slay the <boss>", marked on the chart with their time and DPS.
+- Pit and Tower runs: tier, a split per floor, and time spent fighting, walking and loading, all marked on the chart.
 - Compare two sessions, and keep records of your biggest hit, peak DPS and best average.
 - Any resolution and aspect ratio, ultrawide included.
 
@@ -48,6 +51,7 @@ Both keys can be changed in Settings. If an activity isn't recognized, use **Set
 - Only numbers that appear on screen count. Numbers hidden by effects, other numbers or the HUD are missed, so totals tend to be a little low.
 - Rounded numbers (`92.4B`) lose the digits the game doesn't show.
 - Damage over time counts only when it shows as numbers.
+- Diablo IV shows no numbers for damage you take, so it is measured from the life globe. Hits healed within a few frames, and large hits absorbed by a barrier, are missed. The globe is found only in the keyboard and mouse layout with the skill bar in the middle.
 
 ## Contributing
 
